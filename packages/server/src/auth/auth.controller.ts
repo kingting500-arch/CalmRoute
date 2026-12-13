@@ -1,6 +1,9 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Inject, Post, Req, Res, UseGuards, ValidationPipe } from '@nestjs/common';
+import type { ServerResponse } from 'node:http';
+import { GuestAuthRequest, GuestAuthResponse, SUPPORTED_LOCALES, SupportedLocale } from '@huaixu/shared';
 import { AuthService } from './auth.service';
-import { IsString, Length } from 'class-validator';
+import { IsIn, IsString, Length, ValidateIf } from 'class-validator';
+import { assertBrowserMutation, BrowserRequest, isHttps, SESSION_SECONDS, sessionCookie } from './browser-session';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { CurrentUser } from './user.decorator';
 
@@ -10,9 +13,31 @@ class WxLoginDto {
   code!: string;
 }
 
+class GuestDto implements GuestAuthRequest {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(SUPPORTED_LOCALES)
+  locale?: SupportedLocale;
+}
+
+const guestPipe = new ValidationPipe({ expectedType: GuestDto, whitelist: true, forbidNonWhitelisted: true, transform: true });
+
 @Controller('auth')
 export class AuthController {
-  constructor(private authService: AuthService) {}
+  constructor(@Inject(AuthService) private authService: AuthService) {}
+
+  @Post('guest')
+  @Header('Cache-Control', 'no-store')
+  async guest(
+    @Req() request: BrowserRequest,
+    @Res({ passthrough: true }) response: ServerResponse,
+    @Body(guestPipe) dto: GuestDto,
+  ): Promise<GuestAuthResponse> {
+    assertBrowserMutation(request);
+    const { token, user } = await this.authService.guest(sessionCookie(request), request.ip, dto.locale);
+    const secure = process.env.NODE_ENV === 'production' || isHttps(request);
+    response.setHeader('Set-Cookie', `cr_sid=${token}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+    return { user, csrfHint: 'X-CalmRoute: 1' };
+  }
 
   @Post('wx-login')
   async wxLogin(@Body() dto: WxLoginDto) {

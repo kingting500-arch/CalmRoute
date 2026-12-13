@@ -1,3 +1,5 @@
+import type { SupportedLocale } from './locale';
+
 export type PlanningMood = 'slow' | 'culture' | 'food' | 'nature';
 export interface PlanningAnchor {
   dayIndex: number;
@@ -10,6 +12,7 @@ export interface PlanningAnchor {
   bufferMinutes: number;
 }
 export interface PlanningProfile {
+  locale?: SupportedLocale;
   destination: string;
   days: number | null;
   startDate: string | null;

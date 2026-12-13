@@ -4,6 +4,7 @@ import { TripAnalysis, TripOverview } from './analysis';
 export type TravelPace = 'relaxed' | 'balanced' | 'packed';
 export type TravelerProfile = 'solo' | 'couple' | 'family' | 'friends';
 export type PreferredTransport = 'public' | 'drive' | 'mixed';
+export type TripOrigin = 'demo' | 'import' | 'plan' | 'custom' | 'share_fork';
 
 export interface TripMetadata {
   pace?: TravelPace;
@@ -19,6 +20,7 @@ export interface TripMetadata {
 
 export interface Trip {
   id: string;
+  origin?: TripOrigin;
   title: string;
   destination: string;
   startDate: string;

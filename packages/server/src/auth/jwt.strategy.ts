@@ -1,19 +1,22 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ConfigService } from '@nestjs/config';
+import { bearerToken, sessionCookie } from './browser-session';
 
 export interface JwtPayload {
   sub: string;
-  openId: string;
+  openId?: string;
+  kind?: 'guest' | 'wechat';
 }
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(config: ConfigService) {
+  constructor(@Inject(ConfigService) config: ConfigService) {
     const secret = config.get<string>('JWT_SECRET');
     super({
-      jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+      jwtFromRequest: ExtractJwt.fromExtractors([bearerToken, sessionCookie]),
+      algorithms: ['HS256'],
       ignoreExpiration: false,
       secretOrKey: secret ?? '',
     });
@@ -21,6 +24,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   validate(payload: JwtPayload) {
+    if (typeof payload.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
     return { userId: payload.sub, openId: payload.openId };
   }
 }

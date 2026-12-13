@@ -1,0 +1,143 @@
+import { ExecutionContext, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { type ImportDraft, type ImportRow, NodeType } from '@huaixu/shared';
+import request from 'supertest';
+import { expect, it, vi } from 'vitest';
+import { AnalysisService } from '../src/analysis/analysis.service';
+import { JwtAuthGuard } from '../src/auth/jwt-auth.guard';
+import { ImportController } from '../src/planning/import.controller';
+import { ImportService } from '../src/planning/import.service';
+import { parseImportRules } from '../src/planning/import-parser';
+
+function fixture(configured = true) {
+  const cpa = { configured, complete: vi.fn() };
+  const finish = vi.fn(async () => {});
+  const budget = { reserve: vi.fn(async () => finish) };
+  const map = { getPlaces: vi.fn().mockResolvedValue({ coverage: { status: 'not_configured' }, facts: [] }) };
+  const draft = {
+    deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+    create: vi.fn().mockResolvedValue({ id: 'draft' }),
+  };
+  const now = new Date();
+  const trip = {
+    create: vi.fn(({ data }) => ({
+      ...data, id: 'trip', revision: 1, metadata: {}, createdAt: now, updatedAt: now,
+      nodes: data.nodes.createMany.data.map((node: ImportRow, i: number) => ({
+        ...node, id: String(i), tripId: 'trip', createdAt: now, updatedAt: now, notes: '', location: '',
+      })),
+    })),
+  };
+  const db = {
+    importDraft: draft,
+    $transaction: vi.fn(async fn => fn({ importDraft: draft, trip })),
+  };
+  const service = new ImportService(db as never, cpa as never, budget as never, map as never, new AnalysisService(db as never));
+  return { service, cpa, finish, budget, map, draft, trip };
+}
+
+it('checks both place and quote, trusts only map coordinates and preserves the cited time', async () => {
+  const { service, cpa, finish, map, draft } = fixture();
+  const text = '08:00-10:00 西湖\n10:20 灵隐寺';
+  cpa.complete.mockResolvedValue({ text: JSON.stringify({ stops: [
+    { title: '西湖', quote: '08:00-10:00 西湖', latitude: -80, start: '18:00' },
+    { title: '灵隐寺', quote: '灵隐寺', longitude: 1 },
+    { title: '外滩', quote: '10:20 灵隐寺' },
+    { title: '西湖', quote: '09:00 西湖' },
+    { title: '断桥' },
+  ] }) });
+  map.getPlaces.mockResolvedValue({
+    coverage: { status: 'partial' }, facts: [{ nodeId: '0', latitude: 30.2, longitude: 120.2, confidence: 'high' }],
+  });
+  const result = await service.extract('u', { text, locale: 'zh-TW' });
+  expect(cpa.complete).toHaveBeenCalledWith(expect.objectContaining({ tier: 'light', task: 'import', locale: 'zh-TW', userId: 'u' }));
+  expect(finish).toHaveBeenCalledWith(true);
+  expect(result).toMatchObject({
+    draftId: 'draft', source: 'ai', locale: 'zh-TW',
+    rows: [
+      { title: '西湖', start: '08:00', end: '10:00', timeEstimated: false, confidence: 'high', latitude: 30.2, longitude: 120.2 },
+      { title: '灵隐寺', start: '10:20', end: '11:20', timeEstimated: true, confidence: 'low' },
+    ],
+  });
+  expect(result.rows[1]).not.toHaveProperty('longitude');
+  expect(result).not.toHaveProperty('rawText');
+  expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
+  expect(draft.create.mock.calls[0][0].data).toMatchObject({ userId: 'u', rawText: text, extracted: result.rows });
+});
+
+it.each(['missing', 'down', 'invalid', 'fake', 'quota'])('falls back to rules when AI is %s', async state => {
+  const { service, cpa, budget, finish, map } = fixture(state !== 'missing');
+  if (state === 'down') cpa.complete.mockRejectedValue(new Error('offline'));
+  if (state === 'invalid') cpa.complete.mockResolvedValue({ text: '{' });
+  if (state === 'fake') cpa.complete.mockResolvedValue({ text: '{"stops":[{"title":"灵隐寺","quote":"灵隐寺"}]}' });
+  if (state === 'quota') budget.reserve.mockRejectedValue(new Error('quota'));
+  map.getPlaces.mockRejectedValue(new Error('map offline'));
+  const text = 'Day 1: 9:00-11:00 西湖 10:00-11:30 断桥\n第二天\n12：30 午餐';
+  const result = await service.extract('u', { text });
+  expect(result).toMatchObject({
+    source: 'rules', locale: 'zh-CN',
+    rows: [
+      { dayIndex: 1, start: '09:00', end: '11:00', title: '西湖', confidence: 'low' },
+      { dayIndex: 1, start: '10:00', end: '11:30', title: '断桥' },
+      { dayIndex: 2, start: '12:30', type: NodeType.DINING, title: '午餐' },
+    ],
+  });
+  expect(result.rows.every(row => text.includes(row.quote))).toBe(true);
+  if (state === 'missing' || state === 'quota') expect(cpa.complete).not.toHaveBeenCalled();
+  else expect(finish).toHaveBeenCalledWith(false);
+});
+
+it('checks draft ownership and expiry before creating a trip', async () => {
+  const { service, draft, trip } = fixture(false);
+  draft.deleteMany.mockResolvedValueOnce({ count: 0 });
+  await expect(service.commit('wrong-user', {
+    draftId: 'draft', startDate: '2026-12-12', rows: parseImportRules('09:00 西湖'),
+  })).rejects.toThrow('Import draft not found');
+  expect(draft.deleteMany).toHaveBeenCalledWith({
+    where: { id: 'draft', userId: 'wrong-user', expiresAt: { gt: expect.any(Date) } },
+  });
+  expect(trip.create).not.toHaveBeenCalled();
+});
+
+it('validates HTTP payloads and commits confirmed locks and overlaps for diagnosis without leaking paste text', async () => {
+  const { service, draft, trip } = fixture(false);
+  const module = await Test.createTestingModule({
+    controllers: [ImportController], providers: [{ provide: ImportService, useValue: service }],
+  }).overrideGuard(JwtAuthGuard).useValue({
+    canActivate(context: ExecutionContext) {
+      context.switchToHttp().getRequest().user = { userId: 'owner' };
+      return true;
+    },
+  }).compile();
+  const app = module.createNestApplication();
+  app.setGlobalPrefix('api');
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
+  await app.init();
+  try {
+    const post = (path: string) => request(app.getHttpServer()).post('/api/import/' + path);
+    for (const bad of [{ text: 'a'.repeat(6001) }, { text: '   ' }, { text: '西湖', locale: 'fr' }]) {
+      await post('extract').send(bad).expect(400);
+    }
+    expect(draft.create).not.toHaveBeenCalled();
+    const text = '09:00-11:00 西湖\n10:00-12:00 断桥\nD2 23:10-24:00 酒店';
+    const { rows, draftId }: ImportDraft = (await post('extract').send({ text }).expect(201)).body;
+    const commit = { draftId, startDate: '2026-12-10', destination: '杭州', rows };
+    for (const change of [{ start: '25:00' }, { dayIndex: 0 }, { end: '08:00' }, { isLocked: 'true' }, { latitude: 23 }, { notes: 'private' }]) {
+      await post('commit').send({ ...commit, rows: [{ ...rows[0], ...change }] }).expect(400);
+    }
+    expect(trip.create).not.toHaveBeenCalled();
+    rows[0].isLocked = true;
+    const result = (await post('commit').send(commit).expect(201)).body;
+    expect(result.trip).toMatchObject({
+      origin: 'import', userId: 'owner', startDate: '2026-12-10', endDate: '2026-12-11',
+      nodes: [
+        { title: '西湖', startTime: '2026-12-10T01:00:00.000Z', metadata: { locked: true } },
+        { title: '断桥', startTime: '2026-12-10T02:00:00.000Z', metadata: { locked: false } },
+        { title: '酒店', startTime: '2026-12-11T15:10:00.000Z', endTime: '2026-12-11T16:00:00.000Z' },
+      ],
+    });
+    expect(result.analysis.risks).toContainEqual(expect.objectContaining({ type: 'time_overlap' }));
+    expect(JSON.stringify(result)).not.toContain(rows[0].quote);
+  } finally {
+    await app.close();
+  }
+});

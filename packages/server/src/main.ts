@@ -16,6 +16,9 @@ async function bootstrap() {
   }
 
   const app = await NestFactory.create(AppModule);
+  // In Compose only the edge can reach the production API. It appends the
+  // client IP to X-Forwarded-For. Never use the untrusted leftmost entry.
+  if (process.env.NODE_ENV === 'production') app.getHttpAdapter().getInstance().set('trust proxy', 1);
   app.setGlobalPrefix('api');
   app.useGlobalPipes(new ValidationPipe({
     whitelist: true,
@@ -32,8 +35,8 @@ async function bootstrap() {
   app.enableCors({
     origin: corsOrigins.length ? corsOrigins : false,
     methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID'],
-    credentials: false,
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-ID', 'X-CalmRoute'],
+    credentials: corsOrigins.length > 0,
   });
   app.enableShutdownHooks();
   const port = process.env.PORT || 3000;

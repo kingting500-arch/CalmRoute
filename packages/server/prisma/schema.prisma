@@ -9,7 +9,12 @@ datasource db {
 
 model User {
   id        String   @id @default(cuid())
-  openId    String   @unique
+  openId    String?  @unique
+  kind      String   @default("guest")
+  locale    String   @default("zh-CN")
+  lastSeenAt DateTime?
+  createdIpHash String?
+  recoveryHash String?
   unionId   String?  @unique
   nickname  String   @default("")
   avatarUrl String   @default("")
@@ -18,6 +23,11 @@ model User {
   trips     Trip[]
   planningSessions PlanningSession[]
   planningJobs PlanningJob[]
+  optimizations TripOptimization[]
+  aiCalls AiCall[]
+  importDrafts ImportDraft[]
+
+  @@index([createdIpHash, createdAt])
 }
 
 model Trip {
@@ -34,6 +44,7 @@ model Trip {
   shareExpiresAt      DateTime?             @db.Timestamptz(3)
   comfortScore        Float?
   status              String                @default("draft")
+  origin              String                @default("custom")
   createdAt           DateTime              @default(now())
   updatedAt           DateTime              @updatedAt
   userId              String
@@ -42,6 +53,8 @@ model Trip {
   insightSnapshots    TripInsightSnapshot[]
   insightApplications InsightApplication[]
   changes             TripChange[]
+  optimizations       TripOptimization[]
+  aiCalls             AiCall[]
 
   @@index([userId])
   @@index([shareToken])
@@ -180,4 +193,69 @@ model TripChange {
 
   @@unique([tripId, idempotencyKey])
   @@index([tripId, createdAt])
+}
+
+model TripOptimization {
+  id              String    @id @default(cuid())
+  tripId          String
+  userId          String
+  idempotencyKey  String
+  pace            String
+  locale          String    @default("zh-CN")
+  engineSource    String
+  status          String    @default("pending")
+  beforeSnapshot  Json
+  afterSnapshot   Json
+  proof           Json
+  appliedOps      Json
+  reasons         Json
+  verifiedReasons Json
+  progress        Json      @default("[]")
+  acceptedAt      DateTime? @db.Timestamptz(3)
+  undoneAt        DateTime? @db.Timestamptz(3)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  trip            Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, idempotencyKey])
+  @@index([tripId, createdAt])
+  @@index([userId])
+}
+
+model AiCall {
+  id             String   @id @default(cuid())
+  userId         String?
+  tripId         String?
+  task           String
+  model          String
+  route          String
+  tier           String
+  status         String
+  degradedReason String?
+  inputTokens    Int?
+  outputTokens   Int?
+  latencyMs      Int
+  createdAt      DateTime @default(now())
+  user           User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  trip           Trip?    @relation(fields: [tripId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([tripId])
+}
+
+model ImportDraft {
+  id        String   @id @default(cuid())
+  userId    String
+  rawText   String
+  locale    String   @default("zh-CN")
+  source    String
+  extracted Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([expiresAt])
 }

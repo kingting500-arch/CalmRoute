@@ -53,17 +53,24 @@ export class PlanningService {
   }
   async create(userId: string, dto: CreateSessionDto) {
     const prompt = (dto.prompt || '').trim();
+    const locale = dto.locale ?? 'zh-CN';
     const creationHash = createHash('sha256').update(prompt).digest('hex');
     const session = await this.prisma.$transaction(async tx => {
       // Lost HTTP responses must not create a second draft or paid interpretation.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(846130, hashtext(${userId}))`;
       const existing = await tx.planningSession.findUnique({ where: { userId_creationKey: { userId, creationKey: dto.idempotencyKey } } });
       if (existing) {
-        if (existing.creationHash !== creationHash) throw new ConflictException('请求标识已用于不同旅行想法');
+        const existingProfile = existing.profile as unknown as PlanningProfile;
+        if (existing.creationHash !== creationHash || (existingProfile.locale ?? 'zh-CN') !== locale) {
+          throw new ConflictException('请求标识已用于不同旅行想法或语言');
+        }
         return existing;
       }
       if (await tx.planningSession.count({ where: { userId, adoptedTripId: null } }) >= 50) throw new BadRequestException('草案较多，请先清理不再需要的草案');
-      return tx.planningSession.create({ data: { userId, creationKey: dto.idempotencyKey, creationHash, profile: json(initialProfile(prompt)), answers: json([{ questionId: 'prompt', value: prompt, origin: 'user' }]) } });
+      return tx.planningSession.create({ data: {
+        userId, creationKey: dto.idempotencyKey, creationHash, profile: json({ ...initialProfile(prompt), locale }),
+        answers: json([{ questionId: 'prompt', value: prompt, origin: 'user' }]),
+      } });
     });
     if (session.version === 1 && prompt) await this.queueInterpretation(session);
     return this.get(session.id, userId);
@@ -122,7 +129,8 @@ export class PlanningService {
   async generate(id: string, userId: string, dto: GenerateDto) {
     if (!/^[A-Za-z0-9_-]{8,96}$/.test(dto.idempotencyKey)) throw new BadRequestException('请求标识无效');
     const session = await this.owned(id, userId);
-    const profile = session.profile as unknown as PlanningProfile;
+    const profile = { ...session.profile as unknown as PlanningProfile };
+    if (dto.locale) profile.locale = dto.locale;
     if (session.version !== dto.expectedVersion || session.adoptedTripId) throw new ConflictException('草案已变化，请重新加载');
     if (session.jobs.some(job => job.kind === 'interpret' && active.includes(job.status) && job.deadline > new Date())) throw new ConflictException('正在理解刚才的回答，请稍等片刻');
     if (nextQuestion(profile)) throw new BadRequestException('先补充必要的旅行信息');
@@ -182,7 +190,7 @@ export class PlanningService {
       const start = parseIsoDate(startDate, '出发日期');
       const end = new Date(start.getTime() + (draft.days - 1) * 86400_000);
       const notices = profile.startDate === startDate ? draft.notices : [...draft.notices.filter(text => !text.includes('日期未定') && !text.includes('天气') && !/^\d{4}-\d{2}-\d{2}：/.test(text)), '日期已确定，营业与天气仍需在出发前确认；可主动刷新建议。'];
-      const trip = await tx.trip.create({ data: { userId, title: draft.title, destination: draft.destination, startDate: start, endDate: end, timeZone: draft.timeZone, status: 'active', metadata: json({ pace: 'relaxed', travelerProfile: profile.companions, preferredTransport: profile.transport, planningSource: 'planner-v2', planningQuality: draft.quality, planningNotices: notices, planningSources: draft.sources }), nodes: { create: materializeDraft(draft, startDate) } } });
+      const trip = await tx.trip.create({ data: { userId, origin: 'plan', title: draft.title, destination: draft.destination, startDate: start, endDate: end, timeZone: draft.timeZone, status: 'active', metadata: json({ pace: 'relaxed', travelerProfile: profile.companions, preferredTransport: profile.transport, planningSource: 'planner-v2', planningQuality: draft.quality, planningNotices: notices, planningSources: draft.sources }), nodes: { create: materializeDraft(draft, startDate) } } });
       await tx.planningSession.update({ where: { id }, data: { adoptedTripId: trip.id, profile: json({ ...profile, startDate }) } });
       return trip.id;
     });

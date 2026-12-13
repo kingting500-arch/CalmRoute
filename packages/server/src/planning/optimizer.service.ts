@@ -1,7 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import {
   applyOptimizeOps, CalmProof, compareTripNodes, computeComfortScoreV2, evaluateSchedule, NodeType, OptimizeOp,
-  ScheduleFacts, shouldAcceptCandidate, TripNode, TripSnapshot, verifyScheduleCandidate,
+  OptimizeRequest, ScheduleFacts, shouldAcceptCandidate, TripNode, TripSnapshot, verifyScheduleCandidate,
 } from '@huaixu/shared';
 import { AnalysisService, TripWithNodes } from '../analysis/analysis.service';
 import { CpaAdapter, providerFailure } from './cpa.adapter';
@@ -10,14 +10,13 @@ import { decodeOps, Locale, modelContext, optimizeInstructions, summary, verifie
 import { PlanningBudget, PlanningQuotaError } from './quota-policy';
 import { dayKey, isCommute, isLocked, isStop, routeBetween } from './schedule-utils';
 import { solverCandidate } from './solver';
+import { OptimizationStore, ReportStage } from './optimization.store';
+import { demoRouteFacts } from './demo-fixtures';
 
-export interface OptimizeOptions {
-  locale?: Locale;
-  pace?: 'relaxed' | 'balanced' | 'compact';
-  expectedRevision?: number;
-}
+export type OptimizeOptions = OptimizeRequest;
 
 export interface ScheduleContext {
+  demo?: boolean;
   before: TripSnapshot;
   baseline: ReturnType<typeof evaluateSchedule>;
   facts: ScheduleFacts;
@@ -83,6 +82,7 @@ export class OptimizerService {
     private readonly collector: OptimizerFacts,
     private readonly cpa: CpaAdapter,
     private readonly budget: PlanningBudget,
+    private readonly store?: OptimizationStore,
   ) {}
 
   async prepare(trip: TripWithNodes, pace?: OptimizeOptions['pace']): Promise<ScheduleContext> {
@@ -90,10 +90,10 @@ export class OptimizerService {
     const requested = pace ?? before.metadata?.pace;
     const normalized = requested === 'compact' || requested === 'packed' ? 'packed' : requested === 'relaxed' ? 'relaxed' : 'balanced';
     before.metadata = { ...before.metadata, pace: normalized };
-    const facts = await this.collector.collect(before);
+    const facts = trip.origin === 'demo' ? demoRouteFacts(before) : await this.collector.collect(before);
     const baseline = evaluateSchedule(before, facts);
     baseline.score = computeComfortScoreV2(before, facts);
-    return { before, baseline, facts };
+    return { before, baseline, facts, demo: trip.origin === 'demo' || before.metadata.planningSource === 'demo' };
   }
 
   verify(context: ScheduleContext, candidate: TripSnapshot, source: CalmProof['engineSource']) {
@@ -121,8 +121,9 @@ export class OptimizerService {
 
   /** Standalone calls reserve the same budget as worker jobs. A rejected payload releases its slot. */
   async suggest<T>(context: ScheduleContext, tier: 'primary' | 'light', instructions: string, input: object,
-    validate: (payload: Record<string, unknown>) => T | null): Promise<{ value: T | null; info: ProviderInfo }> {
-    if (context.before.metadata?.planningSource === 'demo') return { value: null, info: { providerStatus: 'demo' } };
+    validate: (payload: Record<string, unknown>) => T | null, locale: Locale = 'zh-CN',
+    task = 'optimize', userId?: string): Promise<{ value: T | null; info: ProviderInfo }> {
+    if (context.demo) return { value: null, info: { providerStatus: 'demo' } };
     if (!this.cpa.configured) return { value: null, info: providerFailure(new Error('CPA_NOT_CONFIGURED')) };
     let finish: (success: boolean) => Promise<void>;
     try {
@@ -137,7 +138,8 @@ export class OptimizerService {
     let info: ProviderInfo;
     try {
       const { text, ...provider } = await this.cpa.complete({
-        tier, instructions, input: JSON.stringify(input), maxOutputTokens: tier === 'primary' ? 4000 : 1800,
+        tier, instructions, locale, task, userId, tripId: context.before.tripId,
+        input: JSON.stringify(input), maxOutputTokens: tier === 'primary' ? 4000 : 1800,
       });
       info = provider;
       try {
@@ -165,26 +167,36 @@ export class OptimizerService {
     if (options.expectedRevision !== undefined && trip.revision !== options.expectedRevision) {
       throw new ConflictException('行程已变化，请先重新加载');
     }
+    // Standalone solver callers can run without a database. Nest injects the store.
+    if (!this.store) return this.preview(trip, options);
+    return this.store.run(userId, this.analysis.toSnapshot(trip), options, report => this.preview(trip, options, report));
+  }
+
+  async preview(trip: TripWithNodes, options: OptimizeOptions, report?: ReportStage) {
+    await report?.('routing');
     const context = await this.prepare(trip, options.pace);
     const { before, baseline, facts } = context;
     const locale = options.locale ?? 'zh-CN';
+    await report?.('solving');
     const deterministic = this.verifyOps(context, solverCandidate(before, facts), 'solver');
     const solver = deterministic && meaningful(deterministic.proof) ? deterministic : null;
 
+    await report?.('ai_refining', context.demo || !this.cpa.configured);
     const { value, info } = await this.suggest(context, 'primary', optimizeInstructions,
       modelContext(before, facts, baseline.pitfalls, solver?.ops ?? [], locale), payload => {
         const result = this.verifyOps(context, decodeOps(before, payload.ops), 'llm_verified');
         if (!result || !meaningful(result.proof)) return null;
-        return { ...result, ...verifiedReasons(payload, result.proof, locale) };
-      });
+        return { ...result, ...verifiedReasons(payload, result.proof, locale, before.nodes.map(node => node.title)) };
+      }, locale, 'optimize', trip.userId);
+    await report?.('verifying');
     const winner = value && (!solver || value.proof.scoreAfter >= solver.proof.scoreAfter * 0.97) ? value : solver;
-    const proof = winner?.proof ?? verifyScheduleCandidate(before, before, facts, 'no_significant_change').proof;
     const candidate = winner?.candidate ?? before;
+    const proof = verifyScheduleCandidate(before, candidate, facts, winner?.proof.engineSource ?? 'no_significant_change').proof;
     const explanation = value && winner === value
       ? { reasons: value.reasons, explanationSource: value.explanationSource }
       : { reasons: [summary(proof, locale)], explanationSource: 'deterministic' };
     return {
-      tripId, expectedRevision: before.revision, source: proof.engineSource, proof,
+      tripId: trip.id, expectedRevision: before.revision, source: proof.engineSource, proof,
       before: baseline, after: winner ? evaluateSchedule(candidate, facts) : baseline,
       ops: winner?.ops ?? [], candidate, ...explanation, ...info,
       ...(value && value !== winner ? { aiDegradedReason: 'MODEL_BELOW_SOLVER' } : {}),

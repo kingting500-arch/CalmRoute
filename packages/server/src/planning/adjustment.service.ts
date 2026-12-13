@@ -11,9 +11,10 @@ import type { RouteRequest } from '../insights/providers/types';
 import { EMPTY_PROFILE } from './interview-policy';
 import { AdjustmentAction, matchAdjustment } from './adjustment-policy';
 import { OptimizerService, ScheduleContext } from './optimizer.service';
-import { decodeOps, Locale, modelContext, optimizeInstructions } from './optimizer-model';
+import { decodeOps, Locale, modelContext, optimizeInstructions, summary, verifiedReasons } from './optimizer-model';
 import { dayKey, isLocked } from './schedule-utils';
 import { solverCandidate } from './solver';
+import { undoOptimizationChange } from './optimization-changes.service';
 
 type NodeState = { title: string; type: string; location: string; latitude: number | null; longitude: number | null; startTime: string; endTime: string; notes: string; metadata: Prisma.JsonValue; sortOrder?: number };
 export interface NodeChange { nodeId: string; before: NodeState; after: NodeState; }
@@ -24,10 +25,30 @@ const fixed = (node: TripNode) => isLocked({ ...node, metadata: meta(node) });
 interface PreviewInfo {
   source: 'llm_verified' | 'solver' | 'rules' | 'tencent_map';
   proof?: CalmProof;
+  reasons?: string[];
+  explanationSource?: 'llm_verified' | 'deterministic';
   providerStatus?: string;
   aiDegradedReason?: string;
   model?: string;
 }
+const adjustmentReasons = {
+  later: {
+    'zh-CN': '可调整的活动推迟一小时，保留固定安排。', 'zh-TW': '可調整的活動延後一小時，保留固定安排。',
+    en: 'Move flexible activities one hour later and keep fixed bookings in place.',
+  },
+  relax: {
+    'zh-CN': '减少游览安排，留出自由活动时间。', 'zh-TW': '減少參觀行程，留出自由活動時間。',
+    en: 'Leave more free time by cutting back on sightseeing.',
+  },
+  rest_afternoon: {
+    'zh-CN': '把可调整的下午景点改为休息。', 'zh-TW': '把可調整的下午景點改為休息。',
+    en: 'Swap flexible afternoon visits for a rest.',
+  },
+  replace: {
+    'zh-CN': '换成附近的景点，保持原时段。', 'zh-TW': '換成附近的景點，保留原時段。',
+    en: 'Visit a nearby attraction in the same time slot.',
+  },
+};
 interface PreviewInput {
   action: AdjustmentAction; selectedDate?: string; nodeId?: string; text?: string; locale?: Locale; result?: PreviewInfo;
 }
@@ -107,7 +128,9 @@ export class AdjustmentService {
     }
     if (trip.revision !== revision) throw new ConflictException('行程已变化，请先重新加载');
     const { changes, result } = action === 'replace'
-      ? { changes: await this.replace(trip, nodeId, selectedDate), result: { source: 'tencent_map' } }
+      ? { changes: await this.replace(trip, nodeId, selectedDate), result: {
+        source: 'tencent_map', reasons: [adjustmentReasons.replace[locale]], explanationSource: 'deterministic',
+      } }
       : await this.adjust(trip, action, text?.trim() ?? '', selectedDate, locale);
     const change = await this.db.tripChange.upsert({
       where: { tripId_idempotencyKey: { tripId, idempotencyKey: key } },
@@ -165,8 +188,9 @@ export class AdjustmentService {
     let info: Omit<PreviewInfo, 'source'> = {};
     if (action === 'text') {
       const instructions = optimizeInstructions + ' Interpret the adjustment request only. For delaying departure one hour, '
-        + 'reducing attractions, or resting in the afternoon, return {"action":"later|relax|rest_afternoon","selectedDate":"YYYY-MM-DD"} '
-        + 'instead of ops. Use ops for other explicit time or sequence edits. Never infer an ambiguous change. Return {} if unclear.';
+        + 'reducing attractions, or resting in the afternoon, return {"action":"later|relax|rest_afternoon","selectedDate":"YYYY-MM-DD","reasons":["..."]} '
+        + 'instead of ops. Use ops for other explicit time or sequence edits. Explain the change in reasons. '
+        + 'Never infer an ambiguous change. Return {} if unclear.';
       const proposal = await this.optimizer.suggest(context, 'light', instructions,
         { ...modelContext(before, facts, baseline.pitfalls, [], locale), text, selectedDate: date }, payload => {
           const target = payload.selectedDate ?? date;
@@ -185,25 +209,33 @@ export class AdjustmentService {
             changes = rules(intent, target);
           }
           const checked = this.checkChanges(context, changes, 'llm_verified');
-          return checked && { changes, proof: checked.proof };
-        });
-      if (proposal.value) return {
-        changes: proposal.value.changes, result: { source: 'llm_verified', proof: proposal.value.proof, ...proposal.info },
-      };
+          return checked && { changes, proof: checked.proof,
+            ...verifiedReasons(payload, checked.proof, locale, before.nodes.map(node => node.title)) };
+        }, locale, 'adjustment', trip.userId);
+      if (proposal.value) {
+        const { changes, ...verified } = proposal.value;
+        return { changes, result: { source: 'llm_verified', ...verified, ...proposal.info } };
+      }
       info = proposal.info;
     }
 
     if (command) {
       const changes = rules(command.action, date);
       const checked = this.checkChanges(context, changes, 'rules');
-      if (checked) return { changes, result: { source: 'rules', ...info } };
+      if (checked) return { changes, result: {
+        source: 'rules', proof: checked.proof, reasons: [adjustmentReasons[command.action][locale]],
+        explanationSource: 'deterministic', ...info,
+      } };
     } else if (/^(?:优化路线|優化路線|减少折返|少走回头路|optimi[sz]e (?:my )?route)[！。.!]?$/i.test(text)) {
       const scoped = date ? { ...before, nodes: before.nodes.filter(n => dayKey(n.startTime, before.timeZone) === date) } : before;
       const verified = this.optimizer.verifyOps(context, solverCandidate(scoped, facts), 'solver');
       if (verified && (verified.proof.scoreDelta > 0 || verified.proof.commuteMinutesSaved > 0)) {
         const changes = this.diff(trip, verified.candidate, date);
         const checked = this.checkChanges(context, changes, 'solver');
-        if (checked) return { changes, result: { source: 'solver', proof: checked.proof, ...info } };
+        if (checked) return { changes, result: {
+          source: 'solver', proof: checked.proof, reasons: [summary(checked.proof, locale)],
+          explanationSource: 'deterministic', ...info,
+        } };
       }
     }
     throw new BadRequestException({ message: '未找到符合要求且不影响固定安排和舒适度的调整，原行程保持不变。', ...info });
@@ -246,7 +278,8 @@ export class AdjustmentService {
   async apply(tripId: string, changeId: string, userId: string, expectedRevision: number) {
     const trip = await this.owned(tripId, userId);
     const preview = await this.db.tripChange.findFirst({ where: { id: changeId, tripId } });
-    if (!preview) throw new NotFoundException('找不到这份调整');
+    // Optimizations also write TripChange, with an object payload and a separate undo path.
+    if (!preview || !Array.isArray(preview.changes)) throw new NotFoundException('找不到这份调整');
     if (preview.undoneAt) throw new ConflictException('此调整已撤销');
     if (preview.resultRevision) return this.view(preview);
     if (preview.sourceRevision !== expectedRevision || trip.revision !== expectedRevision) throw new ConflictException('预览已过期，请重新生成');
@@ -261,7 +294,7 @@ export class AdjustmentService {
     }
     return this.db.$transaction(async tx => {
       const change = await tx.tripChange.findFirst({ where: { id: changeId, tripId } });
-      if (!change) throw new NotFoundException('找不到这份调整');
+      if (!change || !Array.isArray(change.changes)) throw new NotFoundException('找不到这份调整');
       if (change.undoneAt) throw new ConflictException('此调整已撤销');
       if (change.resultRevision) return this.view(change);
       if (change.sourceRevision !== expectedRevision) throw new ConflictException('预览已过期，请重新生成');
@@ -279,6 +312,10 @@ export class AdjustmentService {
       const change = await tx.tripChange.findFirst({ where: { id: changeId, tripId } });
       if (!change?.resultRevision) throw new NotFoundException('找不到可撤销的调整');
       if (change.undoneAt) return { undone: true };
+      if (!Array.isArray(change.changes)) {
+        await undoOptimizationChange(tx, change, userId);
+        return { undone: true };
+      }
       const locked = await tx.trip.updateMany({ where: { id: tripId, userId, revision: change.resultRevision }, data: { revision: { increment: 1 } } });
       if (!locked.count) throw new ConflictException('此后已有新编辑，不能用旧内容覆盖；请手动调整');
       for (const item of change.changes as unknown as NodeChange[]) await tx.tripNode.update({ where: { id: item.nodeId, tripId }, data: { ...item.before, startTime: new Date(item.before.startTime), endTime: new Date(item.before.endTime), metadata: json(item.before.metadata) } });

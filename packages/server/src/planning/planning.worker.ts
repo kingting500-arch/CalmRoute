@@ -97,7 +97,7 @@ export class PlanningWorker implements OnModuleInit, OnModuleDestroy {
       const profile = job.input as unknown as PlanningProfile;
       if (job.kind === 'interpret') {
         await startAttempt(this.cpa.lightModel, 1800);
-        const result = await this.cpa.interpret(profile, controller.signal).catch(error => { provider = providerFailure(error); throw error; });
+        const result = await this.cpa.interpret(profile, controller.signal, job.userId).catch(error => { provider = providerFailure(error); throw error; });
         await this.db.$transaction(async tx => {
           controller.signal.throwIfAborted();
           const finished = await tx.planningJob.updateMany({ where: live(), data: { status: 'succeeded', stage: 'understood', model: result.model, usage: json({ ...result.usage, ...providerInfo(result) }) } });
@@ -112,7 +112,7 @@ export class PlanningWorker implements OnModuleInit, OnModuleDestroy {
       if (this.cpa.configured) {
         await startAttempt(this.cpa.model, 6000);
         try {
-          const result = await this.cpa.plan(profile, candidates, controller.signal);
+          const result = await this.cpa.plan(profile, candidates, controller.signal, job.userId);
           if (result.selection.days.some(day => !day.items?.length)) throw new Error('MODEL_SCHEDULE_MISSING');
           provider = providerInfo(result);
           model = result;
