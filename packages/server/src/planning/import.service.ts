@@ -70,7 +70,11 @@ export class ImportService {
     }
   }
 
-  async extract(userId: string, dto: ImportExtractRequest): Promise<ImportDraft> {
+  extract(userId: string, dto: ImportExtractRequest): Promise<ImportDraft> {
+    return this.extractDraft(userId, dto);
+  }
+
+  async extractDraft(userId: string, dto: ImportExtractRequest): Promise<ImportDraft> {
     const text = dto.text;
     const locale = dto.locale ?? 'zh-CN';
     const verified = await this.fromModel(userId, text, locale);

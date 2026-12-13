@@ -163,6 +163,38 @@ describe('verified natural-language adjustment previews and application', () => 
     expect(preview).toMatchObject({ source: 'llm_verified', changes: [{ nodeId: 'museum', after: { startTime: at('08:00').toISOString() } }] });
   });
 
+  it.each([
+    ['轻松一点', 'relax'], ['轻松点', 'relax'], ['少安排点', 'relax'], ['take it easy', 'relax'],
+    ['下午轻松点', 'rest_afternoon'], ['下午休息', 'rest_afternoon'],
+    ['晚点出门', 'later'], ['推迟一小时', 'later'], ['leave later', 'later'],
+  ] as const)('sends an explicit action mapping for "%s" and verifies %s without rule fallback', async (text, action) => {
+    const { service, trip, fetchMock, finish } = setup({ action, selectedDate: date });
+    trip.nodes.push(visit('garden', '花园', '15:30', '16:30'));
+    const locale = /[a-z]/.test(text) ? 'en' : 'zh-CN';
+    const preview = await service.propose('trip', 'owner', 3, 'text', 'chip', date, undefined, text, locale);
+    const request = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(request.model).toBe('gpt-5.6-luna');
+    expect(JSON.parse(request.input)).toMatchObject({ text, locale, selectedDate: date });
+    const mapping = request.instructions.split('\n').find((line: string) => line.split(' → ')[0].split(', ').includes(text));
+    expect(mapping).toContain(JSON.stringify({ action }));
+    expect(preview.source).toBe('llm_verified');
+    expect(preview.aiDegradedReason).toBeUndefined();
+    expect(preview.changes).toMatchObject(action === 'later' ? [
+      { nodeId: 'museum', after: { startTime: at('08:00').toISOString() } },
+      { nodeId: 'garden', after: { startTime: at('16:30').toISOString() } },
+    ] : [{ nodeId: 'garden', after: { type: NodeType.FREE_TIME } }]);
+    expect(finish).toHaveBeenCalledWith(true);
+  });
+
+  it.each(['明天股票会涨吗', '把锁定的演出提前两小时'])('accepts no adjustment for "%s" when the model returns {}', async text => {
+    const { propose, fetchMock, db, finish } = setup({});
+    await expect(propose(text)).rejects.toMatchObject({ status: 400 });
+    const { instructions } = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(instructions).toMatch(/Return \{\} for unrelated.*impossible requests/);
+    expect(db.tripChange.upsert).not.toHaveBeenCalled();
+    expect(finish).toHaveBeenCalledWith(false);
+  });
+
   it.each([[401, 'CPA_HTTP_401'], [200, 'MODEL_PROPOSAL_REJECTED']] as const)(
     'labels a safe rule fallback after %s, including on apply', async (status, reason) => {
       const { propose, apply, finish } = setup({ ops: [retime('s1', '14:00', '15:00')] }, status);
