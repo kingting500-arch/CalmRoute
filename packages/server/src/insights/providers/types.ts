@@ -1,6 +1,7 @@
 import {
   InsightCoverageItem,
   PlaceFact,
+  PreferredTransport,
   ProviderAttribution,
   RouteFact,
   RouteOptimizationFact,
@@ -23,9 +24,18 @@ export interface RouteRequest {
   toSequenceIndex?: number;
   /** Destination/city hint for ambiguous address geocoding. */
   region?: string;
-  /** Tencent matrix supports road modes only; transit uses a separate API. */
-  mode?: 'driving' | 'walking' | 'bicycling';
-  transportPreference?: 'public' | 'drive' | 'mixed';
+  /** Road mode hint. Public transport always uses transit directions regardless of the hint. */
+  mode?: 'driving' | 'walking' | 'bicycling' | 'mixed';
+  transportPreference?: PreferredTransport;
+}
+
+export function roadMode(
+  preference?: PreferredTransport,
+  fallback: NonNullable<RouteRequest['mode']> = 'walking',
+): NonNullable<RouteRequest['mode']> {
+  if (preference === 'drive') return 'driving';
+  if (preference === 'mixed') return 'mixed';
+  return fallback;
 }
 
 export interface RouteEndpoint {

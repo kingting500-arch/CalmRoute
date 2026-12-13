@@ -4,13 +4,19 @@ import { Prisma } from '@prisma/client';
 import { ProviderAttribution } from '@huaixu/shared';
 import { PrismaService } from '../prisma/prisma.service';
 
+// Bump when normalized facts change so previous entries can expire in place.
+export const PROVIDER_CACHE_VERSION = 'v2';
+
 @Injectable()
 export class ProviderCacheService {
   constructor(private readonly prisma: PrismaService) {}
 
   key(provider: string, requestType: string, input: unknown): string {
+    const route = provider === 'tencent_map'
+      && (requestType.endsWith('_direction') || requestType === 'route_matrix' || requestType === 'waypoint_order');
+    const prefix = route || provider === 'qweather' ? `${PROVIDER_CACHE_VERSION}:` : '';
     return createHash('sha256')
-      .update(`${provider}:${requestType}:${JSON.stringify(input)}`)
+      .update(`${prefix}${provider}:${requestType}:${JSON.stringify(input)}`)
       .digest('hex');
   }
 

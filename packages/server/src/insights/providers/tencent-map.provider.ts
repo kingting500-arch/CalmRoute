@@ -8,8 +8,8 @@ import {
   RouteOptimizationFact,
 } from '@huaixu/shared';
 import { ProviderCacheService } from '../provider-cache.service';
-import { fetchWithTimeout } from './fetch-timeout';
-import { PlaceRequest, ProviderResult, RouteEndpoint, RouteProviderResult, RouteRequest } from './types';
+import { fetchJsonWithTimeout } from './fetch-timeout';
+import { PlaceRequest, ProviderResult, roadMode, RouteEndpoint, RouteProviderResult, RouteRequest } from './types';
 
 const MAX_ADJACENT_PAIRS = 20;
 const MAX_CONCURRENCY = 3;
@@ -20,9 +20,28 @@ const MIN_OPTIMIZATION_DISTANCE_METERS = 1_000;
 const MIN_OPTIMIZATION_SAVINGS_MINUTES = 15;
 const MAX_WAYPOINTS = 16;
 
-interface TencentMatrixResponse {
+interface TencentDirectionResponse {
   status?: number;
-  result?: { rows?: Array<{ elements?: Array<{ distance?: number; duration?: number }> }> };
+  result?: {
+    waypoint_order?: number[];
+    routes?: Array<{ duration?: number; distance?: number; waypoint_order?: number[] }>;
+  };
+}
+
+function firstDirection(payload: TencentDirectionResponse) {
+  if (payload.status !== 0) throw new Error('tencent_map_invalid_response');
+  for (const { duration, distance, waypoint_order } of payload.result?.routes ?? []) {
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) continue;
+    if (distance !== undefined && (!Number.isFinite(distance) || distance < 0)) continue;
+    if (duration === 0 && distance === undefined) continue;
+    // Direction reports minutes and metres. Only a nonzero leg needs a one-minute floor.
+    return {
+      durationMinutes: Math.max((distance ?? 0) > 0 ? 1 : 0, Math.round(duration)),
+      distanceMeters: distance,
+      order: waypoint_order ?? payload.result?.waypoint_order,
+    };
+  }
+  throw new Error('tencent_map_invalid_response');
 }
 
 interface TencentGeocoderResponse {
@@ -53,11 +72,14 @@ interface ResolvedEndpoint extends GeocodeCacheValue {
   place?: PlaceFact;
 }
 
-interface OptimizationPoint {
-  nodeId: string;
-  sequenceIndex: number;
+interface Coordinate {
   latitude: number;
   longitude: number;
+}
+
+interface OptimizationPoint extends Coordinate {
+  nodeId: string;
+  sequenceIndex: number;
 }
 
 export const TENCENT_MAP_ATTRIBUTION: ProviderAttribution = {
@@ -77,13 +99,13 @@ function validCoordinate(latitude: number | null | undefined, longitude: number 
     && longitude <= 180;
 }
 
-function distanceMeters(a: OptimizationPoint, b: OptimizationPoint): number {
+function distanceMeters(a: Coordinate, b: Coordinate): number {
   const radians = (degrees: number) => degrees * Math.PI / 180;
   const latitude = radians(b.latitude - a.latitude);
   const longitude = radians(b.longitude - a.longitude);
   const value = Math.sin(latitude / 2) ** 2
     + Math.cos(radians(a.latitude)) * Math.cos(radians(b.latitude)) * Math.sin(longitude / 2) ** 2;
-  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(Math.max(0, 1 - value)));
 }
 
 function routeLength(points: OptimizationPoint[]): number {
@@ -250,9 +272,10 @@ export class TencentMapProvider {
     };
     await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENCY, selected.length) }, worker));
 
+    const hasEstimates = facts.some(fact => fact.source === 'haversine');
     const status = failures > 0
       ? facts.length > 0 ? 'partial' : signal?.aborted ? 'timeout' : 'unavailable'
-      : cacheHits === selected.length ? 'cached' : 'complete';
+      : hasEstimates ? 'partial' : cacheHits === selected.length ? 'cached' : 'complete';
     const optimizations = await this.buildOptimizations(selected, pointsByGroup, facts, key, signal);
     return {
       facts,
@@ -262,7 +285,7 @@ export class TencentMapProvider {
         status,
         checkedAt: new Date().toISOString(),
         attribution: TENCENT_MAP_ATTRIBUTION,
-        errorCode: failures > 0 ? 'ROUTE_OR_GEOCODE_LOOKUP_FAILED' : undefined,
+        errorCode: failures > 0 ? 'ROUTE_OR_GEOCODE_LOOKUP_FAILED' : hasEstimates ? 'MIXED_MODE_ESTIMATE' : undefined,
       },
       attribution: TENCENT_MAP_ATTRIBUTION,
     };
@@ -333,9 +356,7 @@ export class TencentMapProvider {
   ): Promise<GeocodeCacheValue> {
     const regionParam = region ? `&region=${encodeURIComponent(region)}` : '';
     const url = `https://apis.map.qq.com/ws/geocoder/v1/?address=${encodeURIComponent(query)}${regionParam}&key=${encodeURIComponent(apiKey)}`;
-    const response = await fetchWithTimeout(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
-    if (!response.ok) throw new Error('tencent_geocoder_http_error');
-    const payload = await response.json() as TencentGeocoderResponse;
+    const payload = await fetchJsonWithTimeout<TencentGeocoderResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
     const latitude = payload.result?.location?.lat;
     const longitude = payload.result?.location?.lng;
     if (payload.status !== 0 || !validCoordinate(latitude, longitude)) {
@@ -369,97 +390,54 @@ export class TencentMapProvider {
     apiKey: string,
     signal?: AbortSignal,
   ) {
-    if (request.transportPreference === 'public') {
-      return this.resolveTransitRoute(request, fromPoint, toPoint, apiKey, signal);
+    const mode = request.transportPreference === 'public' ? 'transit' : roadMode(request.transportPreference, request.mode);
+    const pair = { fromNodeId: request.fromNodeId, toNodeId: request.toNodeId };
+    if (mode === 'mixed') {
+      // Match evaluateSchedule's 12 km/h urban estimate, including transfers.
+      const distance = distanceMeters(fromPoint, toPoint);
+      const fact: RouteFact = {
+        ...pair,
+        durationMinutes: this.estimatedMinutes(distance, 'mixed'),
+        distanceMeters: Math.round(distance),
+        source: 'haversine',
+        confidence: 'low',
+      };
+      return { fact, cached: false };
     }
-    const mode = request.mode ?? 'walking';
+    const requestType = `${mode}_direction`;
     const normalized = {
       from: [fromPoint.latitude.toFixed(5), fromPoint.longitude.toFixed(5)],
       to: [toPoint.latitude.toFixed(5), toPoint.longitude.toFixed(5)],
       mode,
     };
-    const cacheKey = this.cache.key('tencent_map', 'route_matrix', normalized);
+    const cacheKey = this.cache.key('tencent_map', requestType, normalized);
     try {
       const cached = await this.cache.get<Omit<RouteFact, 'fromNodeId' | 'toNodeId'>>(cacheKey);
-      if (cached) return { fact: { ...cached, fromNodeId: request.fromNodeId, toNodeId: request.toNodeId }, cached: true };
-    } catch {
-      // A cache outage must not prevent the provider request itself.
-    }
-
-    const from = `${fromPoint.latitude},${fromPoint.longitude}`;
-    const to = `${toPoint.latitude},${toPoint.longitude}`;
-    const url = `https://apis.map.qq.com/ws/distance/v1/matrix?mode=${mode}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&key=${encodeURIComponent(apiKey)}`;
-    const response = await fetchWithTimeout(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
-    if (!response.ok) throw new Error('tencent_map_http_error');
-    const payload = await response.json() as TencentMatrixResponse;
-    const element = payload.result?.rows?.[0]?.elements?.[0];
-    if (payload.status !== 0 || typeof element?.duration !== 'number' || element.duration <= 0) {
-      throw new Error('tencent_map_invalid_response');
-    }
-    const cachedFact = {
-      durationMinutes: Math.max(1, Math.ceil(element.duration / 60)),
-      distanceMeters: typeof element.distance === 'number' ? element.distance : undefined,
-      source: 'tencent_map' as const,
-      confidence: 'high' as const,
-    };
-    try {
-      await this.cache.put({
-        provider: 'tencent_map', requestType: 'route_matrix', cacheKey,
-        payload: cachedFact, ttlMs: CACHE_TTL_MS, attribution: TENCENT_MAP_ATTRIBUTION,
-      });
-    } catch {
-      // The fresh fact remains usable even when cache persistence fails.
-    }
-    return { fact: { ...cachedFact, fromNodeId: request.fromNodeId, toNodeId: request.toNodeId }, cached: false };
-  }
-
-  private async resolveTransitRoute(
-    request: RouteRequest,
-    fromPoint: ResolvedEndpoint,
-    toPoint: ResolvedEndpoint,
-    apiKey: string,
-    signal?: AbortSignal,
-  ) {
-    const normalized = {
-      from: [fromPoint.latitude.toFixed(5), fromPoint.longitude.toFixed(5)],
-      to: [toPoint.latitude.toFixed(5), toPoint.longitude.toFixed(5)],
-      mode: 'transit',
-    };
-    const cacheKey = this.cache.key('tencent_map', 'transit_direction', normalized);
-    try {
-      const cached = await this.cache.get<Omit<RouteFact, 'fromNodeId' | 'toNodeId'>>(cacheKey);
-      if (cached) return { fact: { ...cached, fromNodeId: request.fromNodeId, toNodeId: request.toNodeId }, cached: true };
+      if (cached) return { fact: { ...cached, ...pair }, cached: true };
     } catch {
       // Continue with a fresh request.
     }
 
     const from = `${fromPoint.latitude},${fromPoint.longitude}`;
     const to = `${toPoint.latitude},${toPoint.longitude}`;
-    const url = `https://apis.map.qq.com/ws/direction/v1/transit?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&key=${encodeURIComponent(apiKey)}`;
-    const response = await fetchWithTimeout(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
-    if (!response.ok) throw new Error('tencent_map_http_error');
-    const payload = await response.json() as {
-      status?: number;
-      result?: { routes?: Array<{ duration?: number; distance?: number }> };
-    };
-    const route = payload.result?.routes?.find(item => typeof item.duration === 'number' && item.duration > 0);
-    if (payload.status !== 0 || !route?.duration) throw new Error('tencent_map_invalid_response');
+    const url = `https://apis.map.qq.com/ws/direction/v1/${mode}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&key=${encodeURIComponent(apiKey)}`;
+    const payload = await fetchJsonWithTimeout<TencentDirectionResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
+    const route = firstDirection(payload);
     const cachedFact = {
-      // Tencent direction APIs return duration in seconds.
-      durationMinutes: Math.max(1, Math.ceil(route.duration / 60)),
-      distanceMeters: typeof route.distance === 'number' ? route.distance : undefined,
+      durationMinutes: route.durationMinutes,
+      distanceMeters: route.distanceMeters,
       source: 'tencent_map' as const,
       confidence: 'high' as const,
     };
     try {
       await this.cache.put({
-        provider: 'tencent_map', requestType: 'transit_direction', cacheKey,
+        provider: 'tencent_map', requestType, cacheKey,
         payload: cachedFact, ttlMs: CACHE_TTL_MS, attribution: TENCENT_MAP_ATTRIBUTION,
       });
     } catch {
       // The fresh fact remains usable when cache persistence fails.
     }
-    return { fact: { ...cachedFact, fromNodeId: request.fromNodeId, toNodeId: request.toNodeId }, cached: false };
+    return { fact: { ...cachedFact, ...pair }, cached: false };
   }
 
   private async buildOptimizations(
@@ -513,7 +491,7 @@ export class TencentMapProvider {
         estimatedSavingsMinutes: savingsMinutes,
         source: 'tencent_map',
         // The alternative order is a geometric heuristic, so it is never labelled high confidence.
-        confidence: allCurrentRoutesResolved ? 'medium' : 'low',
+        confidence: currentFacts.every(fact => fact?.source === 'tencent_map') ? 'medium' : 'low',
       });
     }
     return result;
@@ -547,29 +525,17 @@ export class TencentMapProvider {
       const to = `${toPoint.latitude},${toPoint.longitude}`;
       const waypointParam = waypoints.map(point => `${point.latitude},${point.longitude}`).join(';');
       const url = `https://apis.map.qq.com/ws/direction/v1/driving?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&waypoints=${encodeURIComponent(waypointParam)}&waypoint_order=1&key=${encodeURIComponent(apiKey)}`;
-      const response = await fetchWithTimeout(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
-      if (!response.ok) throw new Error('tencent_waypoint_order_http_error');
-      const payload = await response.json() as {
-        status?: number;
-        result?: {
-          waypoint_order?: number[];
-          routes?: Array<{ duration?: number; distance?: number; waypoint_order?: number[] }>;
-        };
-      };
-      const route = payload.result?.routes?.find(item => typeof item.duration === 'number' && item.duration > 0);
-      const order = route?.waypoint_order ?? payload.result?.waypoint_order;
+      const payload = await fetchJsonWithTimeout<TencentDirectionResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
+      const { order, durationMinutes, distanceMeters } = firstDirection(payload);
       const validOrder = Array.isArray(order)
         && order.length === waypoints.length
         && new Set(order).size === waypoints.length
         && order.every(index => Number.isInteger(index) && index >= 0 && index < waypoints.length);
-      if (payload.status !== 0
-        || !route?.duration
-        || typeof route.distance !== 'number'
-        || !validOrder) return null;
+      if (distanceMeters === undefined || !validOrder) return null;
       optimized = {
         order,
-        durationMinutes: Math.max(1, Math.ceil(route.duration / 60)),
-        distanceMeters: Math.max(0, Math.round(route.distance)),
+        durationMinutes,
+        distanceMeters: Math.round(distanceMeters),
       };
       try {
         await this.cache.put({
@@ -612,6 +578,6 @@ export class TencentMapProvider {
 
   private estimatedMinutes(distance: number, preference: RouteRequest['transportPreference']): number {
     const kilometresPerHour = preference === 'drive' ? 30 : preference === 'public' ? 18 : preference === 'mixed' ? 12 : 4.5;
-    return Math.max(1, Math.ceil(distance / 1_000 / kilometresPerHour * 60));
+    return Math.ceil(distance / 1_000 / kilometresPerHour * 60);
   }
 }

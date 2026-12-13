@@ -1,10 +1,15 @@
 import { ConfigService } from '@nestjs/config';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { QWeatherProvider } from '../src/insights/providers/qweather.provider';
 import { TencentMapProvider } from '../src/insights/providers/tencent-map.provider';
 
 describe('external provider degradation', () => {
   const cache = { get: vi.fn(), put: vi.fn(), key: vi.fn().mockReturnValue('cache-key') };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+  });
 
   it('does not call Tencent Maps without a server-side key', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -15,17 +20,15 @@ describe('external provider degradation', () => {
     }]);
     expect(result.coverage.status).toBe('not_configured');
     expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
   });
 
   it('does not call QWeather without the complete JWT environment', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const provider = new QWeatherProvider(new ConfigService({ QWEATHER_API_HOST: 'example.test' }), cache as never);
     const result = await provider.getForecast({ latitude: 31, longitude: 121, startDate: '2026-08-12', endDate: '2026-08-13' });
-    expect(result.coverage.status).toBe('not_configured');
+    expect(result.coverage).toMatchObject({ status: 'unavailable', errorCode: 'QWEATHER_NOT_CONFIGURED' });
     expect(result.coverage.attribution?.provider).toBe('qweather');
     expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
   });
 
   it('caps route refreshes at 20 pairs and at most 3 concurrent requests', async () => {
@@ -38,7 +41,7 @@ describe('external provider degradation', () => {
       active -= 1;
       return new Response(JSON.stringify({
         status: 0,
-        result: { rows: [{ elements: [{ distance: 1200, duration: 600 }] }] },
+        result: { routes: [{ distance: 1200, duration: 10 }] },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     cache.get.mockResolvedValue(null);
@@ -52,48 +55,68 @@ describe('external provider degradation', () => {
     expect(result.facts).toHaveLength(20);
     expect(fetchSpy).toHaveBeenCalledTimes(20);
     expect(maxActive).toBeLessThanOrEqual(3);
-    fetchSpy.mockRestore();
   });
 
-  it('uses the requested road mode in both the Tencent request and cache key', async () => {
+  it.each([
+    { mode: 'driving', transportPreference: 'drive' },
+    { mode: 'transit', transportPreference: 'public' },
+    { mode: 'walking', transportPreference: undefined },
+  ] as const)('keeps 45 minutes and metres from raw Tencent $mode directions', async ({ mode, transportPreference }) => {
     cache.get.mockResolvedValue(null);
     cache.put.mockResolvedValue(undefined);
-    cache.key.mockReturnValue('walking-cache-key');
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
       status: 0,
-      result: { rows: [{ elements: [{ distance: 800, duration: 540 }] }] },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      result: { routes: [{ distance: 9000, duration: 45 }] },
+    }));
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
+    const request = {
+      fromNodeId: 'a', toNodeId: 'b', mode: mode === 'transit' ? 'walking' as const : mode, transportPreference,
+      from: { latitude: 31, longitude: 121 }, to: { latitude: 31.1, longitude: 121.1 },
+    };
+    const result = await provider.getRoutes([request]);
 
-    await provider.getRoutes([{
+    const expected = { durationMinutes: 45, distanceMeters: 9000, source: 'tencent_map', confidence: 'high' };
+    expect(result.facts).toEqual([{ ...expected, fromNodeId: 'a', toNodeId: 'b' }]);
+    expect(fetchSpy.mock.calls[0][0]).toContain(`/ws/direction/v1/${mode}?`);
+    expect(cache.key).toHaveBeenCalledWith('tencent_map', `${mode}_direction`, expect.objectContaining({ mode }));
+    expect(cache.put).toHaveBeenCalledWith(expect.objectContaining({ payload: expected, ttlMs: 86_400_000 }));
+
+    cache.get.mockResolvedValueOnce(cache.put.mock.calls[0][0].payload);
+    const reused = await provider.getRoutes([{ ...request, fromNodeId: 'c', toNodeId: 'd' }]);
+    expect(reused.facts).toEqual([{ ...expected, fromNodeId: 'c', toNodeId: 'd' }]);
+    expect(reused.coverage.status).toBe('cached');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { distance: 0, duration: 0, minutes: 0 },
+    { distance: 10, duration: 0.1, minutes: 1 },
+    { distance: 800, duration: 10.4, minutes: 10 },
+    { distance: 800, duration: 10.5, minutes: 11 },
+  ])('rounds $duration minutes for $distance metres', async ({ distance, duration, minutes }) => {
+    cache.get.mockResolvedValue(null);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ status: 0, result: { routes: [{ distance, duration }] } }));
+    const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
+    const result = await provider.getRoutes([{
       fromNodeId: 'a', toNodeId: 'b', mode: 'walking',
       from: { latitude: 31, longitude: 121 }, to: { latitude: 31.1, longitude: 121.1 },
     }]);
-
-    expect(cache.key).toHaveBeenCalledWith('tencent_map', 'route_matrix', expect.objectContaining({ mode: 'walking' }));
-    expect(fetchSpy.mock.calls[0][0]).toContain('mode=walking');
-    fetchSpy.mockRestore();
+    expect(result.facts[0].durationMinutes).toBe(minutes);
   });
 
-  it('uses Tencent transit directions for public transport preferences', async () => {
-    cache.get.mockResolvedValue(null);
-    cache.put.mockResolvedValue(undefined);
-    cache.key.mockReturnValue('transit-cache-key');
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
-      status: 0,
-      result: { routes: [{ distance: 9000, duration: 1800 }] },
-    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  it('uses the shared 12 km/h urban estimate even with a legacy walking hint for mixed trips', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
-
     const result = await provider.getRoutes([{
-      fromNodeId: 'a', toNodeId: 'b', transportPreference: 'public',
-      from: { latitude: 31, longitude: 121 }, to: { latitude: 31.1, longitude: 121.1 },
+      fromNodeId: 'a', toNodeId: 'b', mode: 'walking', transportPreference: 'mixed',
+      from: { latitude: 0, longitude: 0 }, to: { latitude: 0, longitude: 0.09 },
     }]);
-
-    expect(result.facts[0].durationMinutes).toBe(30);
-    expect(cache.key).toHaveBeenCalledWith('tencent_map', 'transit_direction', expect.objectContaining({ mode: 'transit' }));
-    expect(fetchSpy.mock.calls[0][0]).toContain('/ws/direction/v1/transit?');
-    fetchSpy.mockRestore();
+    expect(result.facts).toEqual([{
+      fromNodeId: 'a', toNodeId: 'b', durationMinutes: 51, distanceMeters: 10008, source: 'haversine', confidence: 'low',
+    }]);
+    expect(result.coverage.status).toBe('partial');
+    expect(cache.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('geocodes and normalizes locations without coordinates before routing', async () => {
@@ -116,7 +139,7 @@ describe('external provider degradation', () => {
       }
       return new Response(JSON.stringify({
         status: 0,
-        result: { rows: [{ elements: [{ distance: 1800, duration: 900 }] }] },
+        result: { routes: [{ distance: 1800, duration: 15 }] },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
@@ -135,8 +158,7 @@ describe('external provider degradation', () => {
       expect.objectContaining({ nodeId: 'b', normalizedAddress: '上海市黄浦区豫园', longitude: 121.5, confidence: 'high' }),
     ]));
     expect(fetchSpy.mock.calls.filter(call => String(call[0]).includes('/ws/geocoder/v1/'))).toHaveLength(2);
-    expect(fetchSpy.mock.calls.some(call => String(call[0]).includes('/ws/distance/v1/matrix'))).toBe(true);
-    fetchSpy.mockRestore();
+    expect(fetchSpy.mock.calls.some(call => String(call[0]).includes('/ws/direction/v1/walking'))).toBe(true);
   });
 
   it('uses Tencent waypoint ordering to emit a non-destructive reorder fact', async () => {
@@ -144,14 +166,14 @@ describe('external provider degradation', () => {
     cache.put.mockResolvedValue(undefined);
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = String(input);
-      return new Response(JSON.stringify(url.includes('/ws/direction/v1/driving')
+      return new Response(JSON.stringify(url.includes('waypoint_order=1')
         ? {
             status: 0,
-            result: { routes: [{ distance: 15_000, duration: 3_600, waypoint_order: [1, 0] }] },
+            result: { routes: [{ distance: 15_000, duration: 45, waypoint_order: [1, 0] }] },
           }
         : {
             status: 0,
-            result: { rows: [{ elements: [{ distance: 10_000, duration: 3_600 }] }] },
+            result: { routes: [{ distance: 10_000, duration: 25 }] },
           }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
@@ -182,9 +204,12 @@ describe('external provider degradation', () => {
       source: 'tencent_map',
       confidence: 'high',
     });
-    expect(result.optimizations[0].estimatedSavingsMinutes).toBeGreaterThanOrEqual(15);
+    expect(result.optimizations[0].estimatedSavingsMinutes).toBe(30);
+    expect(cache.put).toHaveBeenCalledWith(expect.objectContaining({
+      requestType: 'waypoint_order',
+      payload: { order: [1, 0], durationMinutes: 45, distanceMeters: 15_000 },
+    }));
     expect(fetchSpy.mock.calls.some(call => String(call[0]).includes('waypoint_order=1'))).toBe(true);
-    fetchSpy.mockRestore();
   });
 
   it('uses the QWeather v1 daily endpoint and parses local forecast periods', async () => {
@@ -239,14 +264,12 @@ describe('external provider degradation', () => {
     expect(result.facts[0].precipitationMm).toBeCloseTo(0.8);
     expect(cache.key).toHaveBeenCalledWith('qweather', 'weather_daily_v1', expect.any(Object));
     expect(cache.put).toHaveBeenCalledWith(expect.objectContaining({ requestType: 'weather_daily_v1' }));
-    fetchSpy.mockRestore();
   });
 
   it('marks QWeather coverage partial when the forecast misses the requested start date', async () => {
     cache.get.mockResolvedValue(null);
     cache.put.mockResolvedValue(undefined);
-    cache.put.mockClear();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       days: [
         {
           forecastStartTime: '2026-08-13T00:00+08:00',
@@ -281,6 +304,5 @@ describe('external provider degradation', () => {
     expect(result.coverage.errorCode).toBe('OUTSIDE_FORECAST_WINDOW');
     expect(result.coverage.attribution?.provider).toBe('qweather');
     expect(cache.put).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
   });
 });

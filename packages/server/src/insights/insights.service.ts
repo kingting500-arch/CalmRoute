@@ -26,10 +26,13 @@ import { AnalysisService, INSIGHT_ENGINE_VERSION } from '../analysis/analysis.se
 import { assertNodeWindow, parseRfc3339 } from '../common/date-contract';
 import { PrismaService } from '../prisma/prisma.service';
 import { ApplyRecommendationDto } from './insights.dto';
+import { PROVIDER_CACHE_VERSION } from './provider-cache.service';
 import { QWEATHER_ATTRIBUTION, QWeatherProvider } from './providers/qweather.provider';
 import { TENCENT_MAP_ATTRIBUTION, TencentMapProvider } from './providers/tencent-map.provider';
-import { PlaceRequest, ProviderResult, RouteProviderResult, RouteRequest, WeatherRequest } from './providers/types';
+import { PlaceRequest, ProviderResult, roadMode, RouteProviderResult, RouteRequest, WeatherRequest } from './providers/types';
 
+// GET and refresh can reuse a stored result before either provider is called.
+const SNAPSHOT_ENGINE_VERSION = `${INSIGHT_ENGINE_VERSION}+providers.${PROVIDER_CACHE_VERSION}`;
 const REFRESH_MERGE_MS = 5 * 60 * 1_000;
 const REFRESH_BUDGET_MS = 7_000;
 const PROVIDER_BUDGET_MS = 5_000;
@@ -362,7 +365,7 @@ export class InsightsService {
       tripId,
       tripRevision: snapshot.revision,
       inputHash,
-      engineVersion: INSIGHT_ENGINE_VERSION,
+      engineVersion: SNAPSHOT_ENGINE_VERSION,
     };
     let record = await this.prisma.tripInsightSnapshot.findUnique({
       where: { tripId_tripRevision_inputHash_engineVersion: unique },
@@ -377,7 +380,10 @@ export class InsightsService {
     }
 
     const id = randomUUID();
-    const core = this.analysis.buildCore(snapshot, { snapshotId: id, inputHash, generatedAt: new Date().toISOString() });
+    const core = {
+      ...this.analysis.buildCore(snapshot, { snapshotId: id, inputHash, generatedAt: new Date().toISOString() }),
+      engineVersion: SNAPSHOT_ENGINE_VERSION,
+    };
     try {
       record = await this.prisma.tripInsightSnapshot.create({
         data: {
@@ -489,7 +495,8 @@ export class InsightsService {
         attribution: QWEATHER_ATTRIBUTION,
       };
     }
-    const results = await Promise.all(plan.items.map(item => this.weather.getForecast(item.request, signal)));
+    const results = await Promise.all(plan.items.map(item => this.weather.getForecast(item.request, signal)
+      .catch(() => providerFallback<WeatherDailyFact>(QWEATHER_ATTRIBUTION, 'unavailable', 'WEATHER_PROVIDER_FAILED'))));
     const factsByDate = new Map<string, WeatherDailyFact>();
     results.forEach((result, index) => {
       result.facts
@@ -497,15 +504,18 @@ export class InsightsService {
         .forEach(fact => factsByDate.set(fact.date, fact));
     });
     const statuses = results.map(result => result.coverage.status);
-    const hasFacts = factsByDate.size > 0;
+    const allDatesCovered = plan.items.every(item => [...item.dates].every(date => factsByDate.has(date)));
     let status: InsightCoverageItem['status'];
-    if (plan.skippedCodes.length > 0) status = 'partial';
-    else if (statuses.every(item => item === 'complete' || item === 'cached')) {
+    // Distinguish the caller's refresh deadline from an unavailable upstream forecast.
+    if (signal.aborted && factsByDate.size === 0 && statuses.every(item => item === 'timeout')) {
+      status = 'timeout';
+    } else if (factsByDate.size === 0 && statuses.every(item =>
+      item === 'unavailable' || item === 'not_configured' || item === 'timeout')) {
+      status = 'unavailable';
+    } else if (allDatesCovered && plan.skippedCodes.length === 0
+      && statuses.every(item => item === 'complete' || item === 'cached')) {
       status = statuses.every(item => item === 'cached') ? 'cached' : 'complete';
-    } else if (statuses.every(item => item === 'not_configured')) status = 'not_configured';
-    else if (!hasFacts && statuses.every(item => item === 'timeout')) status = 'timeout';
-    else if (!hasFacts && statuses.every(item => item === 'unavailable')) status = 'unavailable';
-    else status = 'partial';
+    } else status = 'partial';
     const errorCodes = [
       ...plan.skippedCodes,
       ...results.map(result => result.coverage.errorCode).filter((value): value is string => Boolean(value)),
@@ -529,7 +539,7 @@ export class InsightsService {
   ): Promise<TripInsight> {
     const nodes = [...resolution.snapshot.nodes].sort(compareTripNodes);
     const preferredTransport = resolution.snapshot.metadata?.preferredTransport;
-    const matrixMode = preferredTransport === 'drive' ? 'driving' as const : 'walking' as const;
+    const mode = roadMode(preferredTransport);
     const routeRequests: RouteRequest[] = [];
     let optimizationSegment = 0;
     for (let index = 0; index < nodes.length - 1 && routeRequests.length < 20; index += 1) {
@@ -541,6 +551,8 @@ export class InsightsService {
       const toHasPlace = (to.latitude != null && to.longitude != null) || Boolean(to.location.trim());
       if (from.type === NodeType.TRANSPORT
         || to.type === NodeType.TRANSPORT
+        || from.type === NodeType.ACCOMMODATION
+        || to.type === NodeType.ACCOMMODATION
         || fromDay !== toDay
         || !fromHasPlace
         || !toHasPlace) {
@@ -565,7 +577,7 @@ export class InsightsService {
         fromSequenceIndex: index,
         toSequenceIndex: index + 1,
         region: resolution.snapshot.destination,
-        mode: matrixMode,
+        mode,
         transportPreference: preferredTransport,
       });
     }

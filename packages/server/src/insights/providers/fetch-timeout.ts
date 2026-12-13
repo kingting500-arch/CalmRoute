@@ -1,16 +1,25 @@
-export async function fetchWithTimeout(
+export async function fetchJsonWithTimeout<T>(
   input: string,
   init: RequestInit,
   timeoutMs: number,
   parentSignal?: AbortSignal,
-): Promise<Response> {
+): Promise<T> {
+  parentSignal?.throwIfAborted();
   const controller = new AbortController();
+  const { signal } = controller;
+  const aborted = new Promise<never>((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
   const onParentAbort = () => controller.abort(parentSignal?.reason);
-  if (parentSignal?.aborted) controller.abort(parentSignal.reason);
-  else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
   const timeout = setTimeout(() => controller.abort(new Error('provider_timeout')), timeoutMs);
   try {
-    return await fetch(input, { ...init, signal: controller.signal });
+    // fetch resolves on headers. Keep the same deadline through the response body.
+    const payload = fetch(input, { ...init, signal }).then(response => {
+      if (!response.ok) throw new Error('provider_http_error');
+      return response.json() as Promise<T>;
+    });
+    return await Promise.race([payload, aborted]);
   } finally {
     clearTimeout(timeout);
     parentSignal?.removeEventListener('abort', onParentAbort);
