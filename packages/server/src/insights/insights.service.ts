@@ -7,8 +7,9 @@ import {
   NotFoundException,
   RequestTimeoutException,
 } from '@nestjs/common';
-import { InsightApplication, Prisma, TripInsightSnapshot } from '@prisma/client';
+import { InsightApplication, Prisma, Trip, TripInsightSnapshot } from '@prisma/client';
 import {
+  applyOptimizeOps,
   compareTripNodes,
   InsightCoverageItem,
   InsightEnrichments,
@@ -16,14 +17,18 @@ import {
   NodeType,
   PlaceFact,
   ProviderAttribution,
+  reorderNodes,
   RouteFact,
+  ScheduleConflictError,
   TripInsight,
+  TripNode,
   TripRecommendation,
   TripSnapshot,
   WeatherDailyFact,
 } from '@huaixu/shared';
 import { AnalysisService, INSIGHT_ENGINE_VERSION } from '../analysis/analysis.service';
 import { assertNodeWindow, parseRfc3339 } from '../common/date-contract';
+import { jsonObject, tripNodeOrderBy } from '../prisma/mappers';
 import { PrismaService } from '../prisma/prisma.service';
 import { ApplyRecommendationDto } from './insights.dto';
 import { PROVIDER_CACHE_VERSION } from './provider-cache.service';
@@ -138,6 +143,12 @@ function localDate(value: string, timeZone: string): string {
   } catch {
     return value.slice(0, 10);
   }
+}
+
+function isFixed({ metadata, isLocked }: Pick<TripNode, 'metadata' | 'isLocked'>): boolean {
+  return isLocked === true || metadata.locked === true || metadata.isLocked === true
+    || metadata.fixedAnchor === true || metadata.anchorKind !== undefined
+    || ['done', 'skipped'].includes(String(metadata.executionStatus));
 }
 
 function coordinateDistanceMeters(
@@ -322,7 +333,7 @@ export class InsightsService {
           data: { revision: { increment: 1 } },
         });
         if (bumped.count !== 1) throw new ConflictException({ code: 'TRIP_REVISION_CONFLICT', message: 'Trip changed while applying recommendation' });
-        await this.applyOperation(tx, tripId, recommendation);
+        await this.applyOperation(tx, trip, recommendation, snapshotRecord);
 
         const result: ApplyResult = {
           applicationId: randomUUID(),
@@ -344,6 +355,9 @@ export class InsightsService {
         return result;
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
+      if (error instanceof ScheduleConflictError) {
+        throw new ConflictException({ code: error.code, nodeIds: error.nodeIds, message: error.message });
+      }
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         const repeated = await this.prisma.insightApplication.findUnique({
           where: { tripId_idempotencyKey: { tripId, idempotencyKey: dto.idempotencyKey } },
@@ -654,12 +668,17 @@ export class InsightsService {
     }
   }
 
-  private async applyOperation(tx: Prisma.TransactionClient, tripId: string, recommendation: TripRecommendation): Promise<void> {
+  private async applyOperation(
+    tx: Prisma.TransactionClient,
+    trip: Trip,
+    recommendation: TripRecommendation,
+    record: TripInsightSnapshot,
+  ): Promise<void> {
+    const tripId = trip.id;
     const operation = recommendation.action?.operation;
     if (!operation) throw new BadRequestException('This recommendation must be completed in the editor');
-    const assertMutable = (node: { metadata: Prisma.JsonValue }) => {
-      const metadata = (node.metadata || {}) as Record<string, unknown>;
-      if (metadata.locked || ['done', 'skipped'].includes(String(metadata.executionStatus))) {
+    const assertMutable = (node: { metadata: Prisma.JsonValue; isLocked?: boolean }) => {
+      if (isFixed({ metadata: jsonObject(node.metadata), isLocked: node.isLocked })) {
         throw new ConflictException('固定、已完成或已跳过的安排不会自动改动，请手动编辑');
       }
     };
@@ -693,69 +712,115 @@ export class InsightsService {
       return;
     }
 
-    if (operation === 'reorder_nodes') {
-      const currentNodeIds = stringListParam(recommendation, 'currentNodeIds');
-      const orderedNodeIds = stringListParam(recommendation, 'orderedNodeIds');
-      if (currentNodeIds.length !== orderedNodeIds.length
-        || currentNodeIds.some(nodeId => !orderedNodeIds.includes(nodeId))) {
-        throw new BadRequestException('Recommendation node order is inconsistent');
-      }
-      const nodes = await tx.tripNode.findMany({
-        where: { tripId, id: { in: currentNodeIds } },
-      });
-      if (nodes.length !== currentNodeIds.length) {
-        throw new NotFoundException('Recommendation target node not found');
-      }
-      nodes.forEach(assertMutable);
-      const byId = new Map(nodes.map(node => [node.id, node]));
-      const current = currentNodeIds.map(nodeId => byId.get(nodeId)!);
-      const gaps = current.slice(1).map((node, index) => node.startTime.getTime() - current[index].endTime.getTime());
-      let nextStart = current[0].startTime.getTime();
-      for (let index = 0; index < orderedNodeIds.length; index += 1) {
-        const node = byId.get(orderedNodeIds[index])!;
-        const duration = node.endTime.getTime() - node.startTime.getTime();
-        const startTime = new Date(nextStart);
-        const endTime = new Date(nextStart + duration);
-        await tx.tripNode.update({
-          where: { id: node.id },
-          data: { startTime, endTime, sortOrder: current[index].sortOrder },
-        });
-        nextStart = endTime.getTime() + (gaps[index] ?? 0);
-      }
-      return;
+    if (operation !== 'reorder_nodes' && operation !== 'insert_commute_and_shift') {
+      throw new BadRequestException('Recommendation operation is not supported');
     }
 
-    if (operation !== 'insert_commute_and_shift') {
-      throw new BadRequestException('Recommendation operation is not supported');
+    // Include neighbors outside the recommendation so shared scheduling can detect
+    // fixed slots and local midnight, and propagate delays beyond the selected stops.
+    const nodes = await tx.tripNode.findMany({ where: { tripId }, orderBy: tripNodeOrderBy() });
+    const before = this.analysis.toSnapshot({ ...trip, nodes });
+    for (const node of before.nodes) node.isLocked = isFixed(node);
+
+    if (operation === 'reorder_nodes') {
+      const current = stringListParam(recommendation, 'currentNodeIds');
+      const ordered = stringListParam(recommendation, 'orderedNodeIds');
+      if (current.length !== ordered.length || current.some(id => !ordered.includes(id))) {
+        throw new BadRequestException('Recommendation node order is inconsistent');
+      }
+      const targets = before.nodes.filter(node => current.includes(node.id));
+      if (targets.length !== current.length) throw new NotFoundException('Recommendation target node not found');
+      if (targets.some((node, index) => node.id !== current[index])) {
+        throw new ScheduleConflictError('invalid_target', current);
+      }
+
+      // Reuse directed minutes only for the same snapshot version. For new edges
+      // shared uses the trip's transport preference and coordinates, including geocodes.
+      const facts: InsightEnrichments = record.engineVersion === SNAPSHOT_ENGINE_VERSION
+        && (!record.expiresAt || record.expiresAt.getTime() > Date.now())
+        ? parseObject(record.enrichments) : {};
+      const places = new Map(facts.places?.map(place => [place.nodeId, place]));
+      for (const node of before.nodes) {
+        const place = places.get(node.id);
+        if (place && (node.latitude == null || node.longitude == null)) {
+          node.latitude = place.latitude;
+          node.longitude = place.longitude;
+        }
+      }
+      const after = reorderNodes(before, ordered, facts);
+      await this.persistSchedule(tx, before, after);
+      return;
     }
 
     const fromNodeId = stringParam(recommendation, 'fromNodeId');
     const toNodeId = stringParam(recommendation, 'toNodeId');
     const durationMinutes = Math.max(1, Math.round(numberParam(recommendation, 'durationMinutes')));
-    const [from, to] = await Promise.all([
-      tx.tripNode.findFirst({ where: { id: fromNodeId, tripId } }),
-      tx.tripNode.findFirst({ where: { id: toNodeId, tripId } }),
-    ]);
+    const fromIndex = before.nodes.findIndex(node => node.id === fromNodeId);
+    const from = before.nodes[fromIndex];
+    const to = before.nodes.find(node => node.id === toNodeId);
     if (!from || !to) throw new NotFoundException('Recommendation target node not found');
-    const commuteEnd = new Date(from.endTime.getTime() + durationMinutes * 60_000);
-    if (to.startTime < commuteEnd) {
-      assertMutable(to);
-      const nodeDuration = to.endTime.getTime() - to.startTime.getTime();
-      await tx.tripNode.update({ where: { id: to.id }, data: { startTime: commuteEnd, endTime: new Date(commuteEnd.getTime() + nodeDuration) } });
+    if (before.nodes[fromIndex + 1] !== to) throw new ScheduleConflictError('invalid_target', [fromNodeId, toNodeId]);
+    if (localDate(from.startTime, trip.timeZone) !== localDate(to.startTime, trip.timeZone)) {
+      throw new ScheduleConflictError('day_boundary', [fromNodeId, toNodeId]);
     }
-    await tx.tripNode.create({
-      data: {
-        tripId,
-        type: NodeType.TRANSPORT,
-        title: `路上：${from.title} → ${to.title}`,
-        location: [from.location, to.location].filter(Boolean).join(' → '),
-        startTime: from.endTime,
-        endTime: commuteEnd,
-        sortOrder: from.sortOrder + 1,
-        notes: '',
-        metadata: { source: 'insight_recommendation', recommendationId: recommendation.id },
+
+    const now = new Date().toISOString();
+    const commute: TripNode = {
+      id: randomUUID(), tripId, type: NodeType.TRANSPORT,
+      title: `路上：${from.title} → ${to.title}`,
+      location: [from.location, to.location].filter(Boolean).join(' → '),
+      startTime: from.endTime,
+      endTime: new Date(Date.parse(from.endTime) + durationMinutes * 60_000).toISOString(),
+      sortOrder: from.sortOrder + 1, notes: '', createdAt: now, updatedAt: now,
+      metadata: {
+        kind: 'commute', fromNodeId, toNodeId, durationMinutes,
+        source: 'insight_recommendation', recommendationId: recommendation.id,
       },
+    };
+    const after = applyOptimizeOps(before, [{ type: 'insert', afterNodeId: fromNodeId, node: commute }]);
+    await this.persistSchedule(tx, before, after);
+  }
+
+  private async persistSchedule(tx: Prisma.TransactionClient, before: TripSnapshot, after: TripSnapshot) {
+    const existing = new Map(before.nodes.map(node => [node.id, node]));
+    const retained = new Set(after.nodes.map(node => node.id));
+    const changes = after.nodes.filter(node => {
+      const previous = existing.get(node.id);
+      // Rebuilt commute slots get new edge metadata even when their times are unchanged.
+      if (previous && previous.startTime === node.startTime && previous.endTime === node.endTime
+        && previous.sortOrder === node.sortOrder && previous.metadata === node.metadata) return false;
+      if (previous?.isLocked) throw new ScheduleConflictError('locked_node', [node.id]);
+      // Shared checks moved starts. A longer leg may also push just the end past midnight.
+      if (localDate(previous?.endTime ?? node.startTime, before.timeZone) !== localDate(node.endTime, before.timeZone)) {
+        throw new ScheduleConflictError('day_boundary', [node.id]);
+      }
+      return true;
     });
+
+    // A zero-length leg or duplicate transfer can disappear when a route is rebuilt.
+    const removed = before.nodes.filter(node => !retained.has(node.id));
+    for (const node of removed) {
+      if (node.isLocked) throw new ScheduleConflictError('locked_node', [node.id]);
+      const generated = node.metadata.kind === 'commute' || node.metadata.source === 'insight_recommendation';
+      if (node.type !== NodeType.TRANSPORT || !generated) throw new ScheduleConflictError('invalid_target', [node.id]);
+    }
+    if (removed.length) {
+      await tx.tripNode.deleteMany({ where: { tripId: before.tripId, id: { in: removed.map(node => node.id) } } });
+    }
+    for (const node of changes) {
+      const previous = existing.get(node.id);
+      const timing = { startTime: new Date(node.startTime), endTime: new Date(node.endTime), sortOrder: node.sortOrder };
+      const transfer = { title: node.title, location: node.location, metadata: node.metadata as Prisma.InputJsonObject };
+      if (!previous) {
+        await tx.tripNode.create({ data: { tripId: before.tripId, type: node.type, notes: node.notes, ...timing, ...transfer } });
+      } else {
+        const rebuilt = node.type === NodeType.TRANSPORT && previous.metadata !== node.metadata;
+        await tx.tripNode.update({
+          where: { id: node.id },
+          data: rebuilt ? { ...timing, ...transfer, latitude: null, longitude: null } : timing,
+        });
+      }
+    }
   }
 
   private async idempotentResponse(application: InsightApplication, tripId: string, userId: string) {

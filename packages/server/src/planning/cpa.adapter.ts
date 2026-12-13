@@ -214,6 +214,7 @@ export class CpaAdapter {
       signal.throwIfAborted();
       if (!this.configured) throw new Error('CPA_NOT_CONFIGURED');
       const base = this.baseUrl();
+      let responsesAccepted = false;
       const invoke = (route: keyof typeof this.circuits, model: string) => this.circuits[route].run(async probe => {
         const body = route === 'responses'
           ? { model, stream: true, store: false, instructions, input, max_output_tokens: maxOutputTokens }
@@ -221,6 +222,8 @@ export class CpaAdapter {
             { role: 'system', content: instructions }, { role: 'user', content: input },
           ] };
         const response = await this.post(`${base}/${route}`, JSON.stringify(body), signal, probe);
+        // A 2xx may already represent a billable generation, even if the first SSE frame is corrupt.
+        if (route === 'responses') responsesAccepted = true;
         const maxTextLength = tier === 'light' ? 8000 : 24_000;
         const { text, usage } = route === 'responses' ? await parseResponsesSse(response.body, { signal, maxTextLength }) : await this.chat(response);
         signal.throwIfAborted();
@@ -230,9 +233,10 @@ export class CpaAdapter {
       try {
         return { ...await invoke('responses', tier === 'light' ? this.lightModel : this.model), providerStatus: 'available' };
       } catch (error) {
+        if (responsesAccepted || signal.aborted) throw error;
         const fallback = this.setting('AI_FALLBACK_MODEL');
         const { aiDegradedReason } = providerFailure(error);
-        if (!fallback || /codex/i.test(fallback) || signal.aborted || /^CPA_HTTP_40[13]$/.test(aiDegradedReason)) throw error;
+        if (!fallback || /codex/i.test(fallback) || /^CPA_HTTP_40[13]$/.test(aiDegradedReason)) throw error;
         return { ...await invoke('chat/completions', fallback), providerStatus: 'fallback', aiDegradedReason };
       }
     } catch (error) {

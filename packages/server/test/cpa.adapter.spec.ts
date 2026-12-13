@@ -77,11 +77,45 @@ describe('CharlieAPI gateway', () => {
     });
   });
 
-  it('never retries a partially consumed stream or uses a Codex fallback', async () => {
+  it.each([
+    ['CPA_STREAM_TRUNCATED', 'event: response.output_text.delta\ndata: {"delta":"杭州"}\n\n'],
+    ['CPA_RESPONSE_FAILED', 'data: {"type":"response.output_text.delta","delta":"杭"}\n\nevent: response.failed\ndata: {}\n\n'],
+    ['CPA_STREAM_INVALID', 'event: response.created\ndata: {}\n\ndata: {broken}\n\n'],
+    ['MODEL_SCHEMA_INVALID', 'event: response.completed\ndata: {"response":{"output":[]}}\n\n'],
+  ])('preserves %s without retrying or switching to a configured chat model', async (reason, stream) => {
+    const { adapter, fetch } = setup({ AI_FALLBACK_MODEL: 'gpt-4o' });
+    fetch.mockResolvedValueOnce(new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'unexpected fallback' } }] }));
+    await expect(adapter.complete(request)).rejects.toMatchObject({ providerStatus: 'unavailable', aiDegradedReason: reason });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://api.openai.com/v1/responses']);
+    expect(delay).not.toHaveBeenCalled();
+  });
+
+  it('excludes a Codex fallback even when the Responses endpoint is missing', async () => {
     const { adapter, fetch } = setup({ AI_FALLBACK_MODEL: 'gpt-codex' });
-    fetch.mockResolvedValueOnce(new Response('event: response.output_text.delta\ndata: {"delta":"{}"}\n\n'));
-    await expect(adapter.complete(request)).rejects.toMatchObject({ providerStatus: 'unavailable', aiDegradedReason: 'CPA_STREAM_TRUNCATED' });
+    fetch.mockResolvedValueOnce(http(404));
+    await expect(adapter.complete(request)).rejects.toThrow('CPA_HTTP_404');
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403])('does not switch models on HTTP %i', async status => {
+    const { adapter, fetch } = setup({ AI_FALLBACK_MODEL: 'gpt-4o' });
+    fetch.mockResolvedValueOnce(http(status));
+    await expect(adapter.complete(request)).rejects.toThrow('CPA_HTTP_' + status);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(['CPA_HTTP_404', 'CPA_UNAVAILABLE'])('allows chat fallback on pre-stream %s', async reason => {
+    const { adapter, fetch } = setup({ AI_FALLBACK_MODEL: 'gpt-4o' });
+    if (reason === 'CPA_HTTP_404') fetch.mockResolvedValueOnce(http(404));
+    else fetch.mockRejectedValueOnce(new TypeError('fetch failed'));
+    fetch.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: '备用结果' } }] }));
+    await expect(adapter.complete(request)).resolves.toMatchObject({
+      providerStatus: 'fallback', model: 'gpt-4o', aiDegradedReason: reason, text: '备用结果',
+    });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://api.openai.com/v1/responses', 'https://api.openai.com/v1/chat/completions',
+    ]);
   });
 
   it('opens after successive failures, admits only one half-open probe and closes on recovery', async () => {
