@@ -56,11 +56,42 @@ function setup(payload: object, status = 200) {
   const propose = (text = '把博物馆改到上午九点半，演出照旧') =>
     service.propose('trip', 'owner', 3, 'text', 'adjust-123', date, undefined, text);
   const apply = () => service.apply('trip', 'preview', 'owner', 3);
-  return { propose, apply, fetchMock, collect, finish, budget, db, trip };
+  return { propose, apply, fetchMock, collect, finish, budget, db, trip, service };
 }
 
 describe('verified natural-language adjustment previews and application', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('replays a 30-minute on-trip delay once, without AI, network calls or changing fixed bookings', async () => {
+    const { service, trip, apply, fetchMock, collect } = setup({});
+    const delay = () => service.propose('trip', 'owner', 3, 'delay30', 'delay-123', date, 'museum');
+    expect((await delay()).changes).toMatchObject([{ nodeId: 'museum', after: {
+      startTime: at('07:30').toISOString(), endTime: at('08:30').toISOString(),
+    } }]);
+    await apply();
+    expect((await delay()).resultRevision).toBe(4);
+    await apply();
+    expect(trip.nodes.map(node => node.startTime)).toEqual([at('07:30'), at('13:00')]);
+    expect(trip.revision).toBe(4);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it('refuses to apply a delay if a stop became fixed after the preview', async () => {
+    const { service, trip, apply, db } = setup({});
+    await service.propose('trip', 'owner', 3, 'delay30', 'delay-123', date, 'museum');
+    trip.nodes[0].metadata = { fixedAnchor: true };
+    await expect(apply()).rejects.toMatchObject({ status: 409 });
+    expect(db.tripNode.update).not.toHaveBeenCalled();
+  });
+
+  it('preserves already ended stops even if another stop overlaps them', async () => {
+    const { service, trip } = setup({});
+    trip.nodes.splice(1, 0, visit('past', '已结束', '07:10', '07:20'), visit('future', '稍后', '10:00', '11:00'));
+    const preview = await service.propose('trip', 'owner', 3, 'delay30', 'delay-123', date, 'museum',
+      undefined, 'en', at('07:30').toISOString());
+    expect(preview.changes.map(change => change.nodeId)).toEqual(['future']);
+  });
 
   it('shares one pending proposal and rejects a concurrent conflicting payload', async () => {
     const { propose, fetchMock, db } = setup({ ops: [retime('s0', '09:30', '10:30')] });

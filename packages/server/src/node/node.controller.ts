@@ -40,4 +40,15 @@ export class NodeController {
   ) {
     return this.nodeService.reorder(tripId, userId, dto.orderedIds);
   }
+
+  // Keep the static /reorder route above this parameterized one.
+  @Patch('trips/:tripId/nodes/:id')
+  updateInTrip(
+    @Param('tripId') tripId: string,
+    @Param('id') id: string,
+    @CurrentUser('userId') userId: string,
+    @Body() dto: UpdateNodeDto,
+  ) {
+    return this.nodeService.update(id, userId, dto, tripId);
+  }
 }

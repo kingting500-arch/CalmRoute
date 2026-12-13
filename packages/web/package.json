@@ -10,7 +10,7 @@
     "lint": "eslint src vite.config.ts --ext .ts,.tsx",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "node smoke.mjs"
+    "smoke": "node smoke.mjs && node e2e/smoke.mjs"
   },
   "dependencies": {
     "@fontsource/newsreader": "^5.2.0",

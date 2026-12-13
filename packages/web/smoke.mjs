@@ -32,7 +32,8 @@ try {
     await page.locator('.notice').waitFor();
     await page.locator('time').first().waitFor();
     const times = await page.locator('time').allTextContents();
-    await page.locator('.sheet button.action').click();
+    await page.locator('.ontrip-late').click();
+    await page.locator('.ontrip-pending').waitFor();
     assert.notDeepEqual(await page.locator('time').allTextContents(), times);
     assert.deepEqual(failures, []);
     console.log('PWA: offline navigation and recorded itinerary');

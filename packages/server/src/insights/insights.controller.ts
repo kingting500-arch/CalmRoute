@@ -1,11 +1,11 @@
 import { Body, Controller, Get, Inject, Param, Post, UseGuards, ValidationPipe } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
-import { ApplyRecommendationDto } from './insights.dto';
+import { ApplyInsightDto, ApplyRecommendationDto } from './insights.dto';
 import { InsightsService } from './insights.service';
 
-const applyRecommendationPipe = new ValidationPipe({
-  expectedType: ApplyRecommendationDto,
+const validateApply = (expectedType: typeof ApplyRecommendationDto | typeof ApplyInsightDto) => new ValidationPipe({
+  expectedType,
   whitelist: true,
   forbidNonWhitelisted: true,
   transform: true,
@@ -26,13 +26,19 @@ export class InsightsController {
     return this.insights.refresh(tripId, userId);
   }
 
+  @Post('apply')
+  applyInsight(@Param('tripId') tripId: string, @CurrentUser('userId') userId: string,
+    @Body(validateApply(ApplyInsightDto)) dto: ApplyInsightDto) {
+    return this.insights.apply(tripId, dto.snapshotId, dto.recommendationId, userId, dto);
+  }
+
   @Post(':snapshotId/recommendations/:recommendationId/apply')
   apply(
     @Param('tripId') tripId: string,
     @Param('snapshotId') snapshotId: string,
     @Param('recommendationId') recommendationId: string,
     @CurrentUser('userId') userId: string,
-    @Body(applyRecommendationPipe) dto: ApplyRecommendationDto,
+    @Body(validateApply(ApplyRecommendationDto)) dto: ApplyRecommendationDto,
   ) {
     return this.insights.apply(tripId, snapshotId, recommendationId, userId, dto);
   }

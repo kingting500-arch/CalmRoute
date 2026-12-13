@@ -18,11 +18,12 @@ export function useTrips() {
 }
 
 function Banners() {
+  const { pathname } = useLocation();
   const { online, diagnosed, dismissed, install, updateReady, undo } = useShell();
   const { t } = useLocale();
   const prompt = install && diagnosed && !dismissed;
   return <>
-    {!online && <div role="status" className="notice"><WifiOff size={18} />{t('offline')}</div>}
+    {!online && !pathname.endsWith('/today') && <div role="status" className="notice"><WifiOff size={18} />{t('offline')}</div>}
     {undo && <UndoToast key={undo.optId} change={undo} />}
     {!undo && (updateReady || prompt) && <aside className="banner" role="status">
       {updateReady ? <RefreshCw size={18} /> : <Download size={18} />}

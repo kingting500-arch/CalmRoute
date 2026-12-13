@@ -3,7 +3,7 @@ import type {
   GuestAuthRequest, GuestAuthResponse, ImportCommitRequest, ImportCommitResult, ImportDraft,
   ImportExtractRequest, OptimizationChangeResponse, OptimizeRequest, OptStreamEvent, PlanningJobView,
   PlanningSessionView, ShareForkResponse, ShareView, SupportedLocale, Trip, TripDerived, TripNode,
-  TripOptimization, UndoOptimizationRequest,
+  TripOptimization, UndoOptimizationRequest, TripInsight, UpdateNodeDto, CreateNodeDto,
 } from '@huaixu/shared';
 import { getLocale } from '../i18n/locale';
 
@@ -148,9 +148,10 @@ function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => v
 type Question = 'destination' | 'duration' | 'dates' | 'mood' | 'transport' | 'companions' | 'lateStart' | 'notes' | 'constraints';
 export interface AdjustmentRequest {
   expectedRevision: number;
-  action: 'later' | 'relax' | 'replace' | 'text';
+  action: 'later' | 'relax' | 'replace' | 'text' | 'delay30';
   idempotencyKey?: string;
   selectedDate?: string;
+  fromTime?: string;
   nodeId?: string;
   text?: string;
 }
@@ -178,6 +179,17 @@ export const api = {
 
   listTrips: () => request<Trip[]>('/trips'),
   getTrip: (id: string) => request<TripDerived & { trip: Trip }>(trip(id)),
+  createNode: (id: string, body: CreateNodeDto & { expectedRevision?: number }) =>
+    request<TripDerived & { node: TripNode; tripId: string }>(trip(id) + '/nodes', body),
+  patchNode: (id: string, nodeId: string, body: UpdateNodeDto & { isLocked?: boolean; expectedRevision?: number }) =>
+    request<TripDerived & { node: TripNode; tripId: string }>(trip(id) + '/nodes/' + encodeURIComponent(nodeId), body, 'PATCH'),
+  insights: (id: string) => request<TripInsight>(trip(id) + '/insights'),
+  refreshInsights: (id: string) => request<TripInsight>(trip(id) + '/insights/refresh', {}),
+  applyInsight: (id: string, snapshotId: string, recommendationId: string, expectedTripRevision: number) =>
+    request<{ tripRevision: number; insight: TripInsight }>(trip(id) + '/insights/apply', {
+      snapshotId, recommendationId, expectedTripRevision, idempotencyKey: crypto.randomUUID(),
+    }),
+  createShare: (id: string) => request<{ shareToken: string; expiresAt: string }>(trip(id) + '/share', {}),
   cloneDemo: (slug: DemoSlug) => request<DemoCloneResponse>(`/trips/from-demo/${slug}`, { locale: getLocale() }),
   fork: (token: string) => request<ShareForkResponse>(`${share(token)}/fork`, {}),
   extract: (text: string) => request<ImportDraft>('/import/extract', { text, locale: getLocale() } satisfies ImportExtractRequest),
@@ -195,7 +207,7 @@ export const api = {
   adopt: (id: string, draftVersion: number, startDate?: string) =>
     request<{ session: PlanningSessionView; tripId: string | null }>(localized(`${plan(id)}/adopt`), { draftVersion, startDate }),
 
-  adjust: (id: string, body: AdjustmentRequest) => request<AdjustmentPreview>(`${trip(id)}/adjustments`, {
+  adjust: (id: string, body: AdjustmentRequest) => request<AdjustmentPreview>(`${trip(id)}/adjustments/propose`, {
     ...body, idempotencyKey: body.idempotencyKey ?? crypto.randomUUID(), locale: getLocale(),
   }),
   applyAdjustment: (id: string, changeId: string, expectedRevision: number) =>

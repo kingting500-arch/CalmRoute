@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Sse, UseGuards, ValidationPipe } from '@nestjs/common';
-import { ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, Matches, Min, ValidateIf } from 'class-validator';
+import { ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsString, Matches, MaxLength, Min, ValidateIf } from 'class-validator';
 import { ApplyOptimizationRequest, SUPPORTED_LOCALES, UndoOptimizationRequest } from '@huaixu/shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
@@ -15,6 +15,7 @@ class OptimizeDto implements OptimizeOptions {
   @optional() @IsInt() @Min(1) expectedRevision?: number;
   @optional() @IsIn(SUPPORTED_LOCALES) locale?: OptimizeOptions['locale'];
   @optional() @IsIn(['relaxed', 'balanced', 'compact']) pace?: OptimizeOptions['pace'];
+  @optional() @IsString() @MaxLength(120) preference?: string;
   @optional() @Matches(/^[A-Za-z0-9_-]{1,96}$/) idempotencyKey?: string;
   @optional() @IsBoolean() stream?: boolean;
 }

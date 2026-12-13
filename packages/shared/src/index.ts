@@ -12,5 +12,7 @@ export * from './types/web-access';
 export * from './types/web-optimization';
 export * from './types/import';
 export * from './types/status';
-export { computeComfortScoreV2, evaluateSchedule, shouldAcceptCandidate, verifyScheduleCandidate } from './insights/comfort';
+export { computeComfortScoreV2, evaluateSchedule, shouldAcceptCandidate, verifyScheduleCandidate, transferBuffer, dayLoad } from './insights/comfort';
+export { dayKey, groupDays, distanceKm, isStop, isLocked, isCommute, minuteOfDay, routeBetween, isRest } from './insights/schedule';
 export * from './insights/optimize';
+export { delayUnlockedNodes } from './insights/delay';

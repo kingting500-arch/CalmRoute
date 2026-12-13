@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ArrowUpRight, LockKeyhole, MapPin } from 'lucide-react';
 import { type DemoSlug, type TripSnapshot } from '@huaixu/shared';
@@ -25,12 +25,14 @@ const hangzhou = 'hangzhou-2d-messy';
 
 export function TryDemoPage() {
   const { slug } = useParams();
+  const [params] = useSearchParams();
+  const workbench = params.get('view') === 'workbench';
   const { t, locale } = useLocale();
   const cache = useQueryClient();
   const demo = getDemoSummaries(locale).find(item => item.slug === slug);
   // A single user navigation creates one clone, even under StrictMode.
   const open = useQuery({
-    queryKey: ['try', slug], enabled: !!demo, staleTime: Infinity, gcTime: 0,
+    queryKey: ['try', slug, workbench], enabled: !!demo, staleTime: Infinity, gcTime: 0,
     retry: false, refetchOnReconnect: false,
     queryFn: async () => {
       const { trip, optimization } = await openDemo(demo!.slug, locale);
@@ -38,7 +40,7 @@ export function TryDemoPage() {
       if (!recorded) void cache.invalidateQueries({ queryKey: ['trips'] });
       cache.setQueryData(['trip', trip.id, locale], { value: trip, recorded });
       cache.setQueryData(['proof', trip.id, optimization.id, locale], { value: optimization, recorded });
-      return '/trips/' + trip.id + '/optimize/' + optimization.id;
+      return '/trips/' + trip.id + (workbench ? '' : '/optimize/' + optimization.id);
     },
   });
   if (!demo || open.error) return <Missing kind={demo ? 'unavailable' : 'notFound'} />;
@@ -112,9 +114,9 @@ export function LandingPage() {
           <h2>{t('plan')}</h2><p>“{t('prompt')}”</p>
           <strong>{t('next')} <ArrowRight size={18} /></strong>
         </Link>
-        <Link className="tile sample surface" to={'/try/' + hangzhou}>
+        <Link className="tile sample surface" to={'/try/' + hangzhou + '?view=workbench'}>
           <h2>{t('demoHangzhou')}</h2><p>{description || t('demoChallenge')}</p>
-          <strong>{t('openVerified')}<ArrowRight size={18} /></strong>
+          <strong>{t('open')}<ArrowRight size={18} /></strong>
         </Link>
       </div>
       <div className="more-demos"><span>{t('demoLinks')}</span>

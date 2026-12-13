@@ -50,4 +50,13 @@ describe('insights controller (Nest integration)', () => {
       idempotencyKey: 'request-0001',
     });
   });
+
+  it('accepts the workbench alias with the same revision and owner safeguards', async () => {
+    const path = '/api/trips/trip-1/insights/apply';
+    const body = { expectedTripRevision: 1, idempotencyKey: 'request-0002', snapshotId: 'snap-1', recommendationId: 'rec-1' };
+    await request(app.getHttpServer()).post(path).send({ ...body, expectedTripRevision: 0 }).expect(400);
+    await request(app.getHttpServer()).post(path).send({ ...body, userId: 'other' }).expect(400);
+    await request(app.getHttpServer()).post(path).send(body).expect(201);
+    expect(service.apply).toHaveBeenCalledWith('trip-1', 'snap-1', 'rec-1', 'user-1', body);
+  });
 });

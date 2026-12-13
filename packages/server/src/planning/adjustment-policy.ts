@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-export type AdjustmentAction = 'later' | 'relax' | 'rest_afternoon' | 'replace' | 'text';
+export type AdjustmentAction = 'later' | 'relax' | 'rest_afternoon' | 'replace' | 'text' | 'delay30';
 
 interface RuleCommand {
   action: 'later' | 'relax' | 'rest_afternoon';
@@ -9,6 +9,8 @@ interface RuleCommand {
 /** An unknown phrase may need the model. A known but impossible date is always an error. */
 export function matchAdjustment(text: string, startDate: Date, endDate: Date, selectedDate?: string): RuleCommand | undefined {
   const value = text.trim().replace(/[，。！？,!.\s]/g, '');
+  if (/^(?:晚點出門|晚一小時出發|startlater|leaveanhourlater)$/i.test(value)) return { action: 'later', selectedDate };
+  if (/^(?:下午輕鬆點|下午轻松点|easierafternoon)$/i.test(value)) return { action: 'rest_afternoon', selectedDate };
   const match = value.match(/^(?:第([一二三123])天)?(下午不逛景点了?|下午休息|晚一小时出发|晚点出门|轻松一点|慢一点)$/);
   if (!match) return;
   const index = match[1] ? ({ 一: 1, 二: 2, 三: 3 }[match[1]] || Number(match[1])) - 1 : null;

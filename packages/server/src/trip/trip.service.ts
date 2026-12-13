@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import type { TripSnapshot } from '@huaixu/shared';
 import { AnalysisService } from '../analysis/analysis.service';
 import { assertDateRange, assertNodeWindow, assertTimeZone, parseIsoDate, parseRfc3339 } from '../common/date-contract';
 import { PrismaService } from '../prisma/prisma.service';
@@ -47,8 +48,15 @@ export class TripService {
     });
   }
 
-  findOne(id: string, userId: string) {
-    return this.buildPayloadForOwner(id, userId);
+  async findOne(id: string, userId: string) {
+    const payload = await this.buildPayloadForOwner(id, userId);
+    const latest = await this.prisma.tripOptimization.findFirst({
+      where: { tripId: id, userId, status: 'applied' },
+      orderBy: { acceptedAt: 'desc' }, select: { afterSnapshot: true },
+    });
+    const snapshot = latest?.afterSnapshot as unknown as TripSnapshot | undefined;
+    const backupNodes = snapshot?.backupNodes?.filter(n => !payload.trip.nodes?.some(node => node.id === n.id));
+    return backupNodes?.length ? { ...payload, trip: { ...payload.trip, backupNodes } } : payload;
   }
 
   async create(userId: string, dto: CreateTripDto) {

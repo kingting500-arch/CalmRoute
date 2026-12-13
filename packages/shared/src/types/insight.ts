@@ -101,6 +101,8 @@ export interface TripInsight {
   overview: TripOverview;
   recommendations: TripRecommendation[];
   pitfalls?: PitfallItem[];
+  /** Only unexpired per-leg and forecast facts, on an owner's itinerary. */
+  facts?: Pick<InsightEnrichments, 'routes' | 'places' | 'weather'>;
   coverage: Record<InsightSource, InsightCoverageItem>;
   attributions: ProviderAttribution[];
 }

@@ -1,7 +1,8 @@
-import { ArrayNotEmpty, IsArray, IsEnum, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayNotEmpty, IsArray, IsBoolean, IsEnum, IsInt, IsNumber, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 import { NodeType, RFC3339_PATTERN } from '@huaixu/shared';
 
 export class CreateNodeDto {
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(1) expectedRevision?: number;
   @IsEnum(NodeType)
   type!: NodeType;
 
@@ -43,6 +44,8 @@ export class CreateNodeDto {
 }
 
 export class UpdateNodeDto {
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(1) expectedRevision?: number;
+  @ValidateIf((_, value) => value !== undefined) @IsBoolean() isLocked?: boolean;
   @IsOptional()
   @IsEnum(NodeType)
   type?: NodeType;

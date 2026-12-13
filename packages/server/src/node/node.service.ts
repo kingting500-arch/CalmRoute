@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AnalysisService } from '../analysis/analysis.service';
 import { assertNodeWindow, parseRfc3339 } from '../common/date-contract';
 import { PrismaService } from '../prisma/prisma.service';
-import { serializeNode } from '../prisma/mappers';
+import { jsonObject, serializeNode } from '../prisma/mappers';
 import { CreateNodeDto, UpdateNodeDto } from './node.dto';
 
 @Injectable()
@@ -20,7 +20,7 @@ export class NodeService {
     assertNodeWindow(startTime, endTime);
 
     const created = await this.prisma.$transaction(async tx => {
-      await this.claimRevision(tx, tripId, trip.revision);
+      await this.claimRevision(tx, tripId, dto.expectedRevision ?? trip.revision);
       const maxOrder = await tx.tripNode.aggregate({ where: { tripId }, _max: { sortOrder: true } });
       const node = await tx.tripNode.create({
         data: {
@@ -44,19 +44,40 @@ export class NodeService {
     return { node: serializeNode(created), tripId, ...derived };
   }
 
-  async update(id: string, userId: string, dto: UpdateNodeDto) {
+  async update(id: string, userId: string, dto: UpdateNodeDto, tripId?: string) {
     const existing = await this.prisma.tripNode.findUnique({
       where: { id },
       include: { trip: { select: { id: true, userId: true, revision: true } } },
     });
-    if (!existing) throw new NotFoundException('Node not found');
+    if (!existing || (tripId && existing.trip.id !== tripId)) throw new NotFoundException('Node not found');
     if (existing.trip.userId !== userId) throw new ForbiddenException();
 
+    let metadata = dto.metadata;
+    if (dto.isLocked !== undefined) {
+      metadata = { ...jsonObject(existing.metadata), ...metadata };
+      if (['done', 'skipped'].includes(String(metadata.executionStatus))) throw new ConflictException('此安排已经结束');
+      // A booking's anchor and its transfer reserve also count as locks in the solver.
+      // Keep them dormant while unlocked so re-locking restores the original reserve.
+      const keys = ['anchorKind', 'fixedAnchor', 'bufferMinutes'];
+      if (dto.isLocked) {
+        const saved = jsonObject(metadata.unlockedAnchor as Prisma.JsonValue);
+        for (const key of keys) if (saved[key] !== undefined) metadata[key] = saved[key];
+        delete metadata.unlockedAnchor;
+      } else {
+        const saved: Record<string, unknown> = {};
+        for (const key of keys) {
+          if (metadata[key] !== undefined) saved[key] = metadata[key];
+          delete metadata[key];
+        }
+        if (Object.keys(saved).length) metadata.unlockedAnchor = saved;
+      }
+      metadata.isLocked = metadata.locked = dto.isLocked;
+    }
     const startTime = dto.startTime ? parseRfc3339(dto.startTime, 'startTime') : existing.startTime;
     const endTime = dto.endTime ? parseRfc3339(dto.endTime, 'endTime') : existing.endTime;
     assertNodeWindow(startTime, endTime);
     const updated = await this.prisma.$transaction(async tx => {
-      await this.claimRevision(tx, existing.trip.id, existing.trip.revision);
+      await this.claimRevision(tx, existing.trip.id, dto.expectedRevision ?? existing.trip.revision);
       const node = await tx.tripNode.update({
         where: { id },
         data: {
@@ -68,7 +89,7 @@ export class NodeService {
           startTime: dto.startTime ? startTime : undefined,
           endTime: dto.endTime ? endTime : undefined,
           notes: dto.notes,
-          metadata: dto.metadata === undefined ? undefined : dto.metadata as Prisma.InputJsonObject,
+          metadata: metadata === undefined ? undefined : metadata as Prisma.InputJsonObject,
         },
       });
       return node;

@@ -183,7 +183,7 @@ export class OptimizerService {
 
     await report?.('ai_refining', context.demo || !this.cpa.configured);
     const { value, info } = await this.suggest(context, 'primary', optimizeInstructions,
-      modelContext(before, facts, baseline.pitfalls, solver?.ops ?? [], locale), payload => {
+      { ...modelContext(before, facts, baseline.pitfalls, solver?.ops ?? [], locale), preference: options.preference?.trim() }, payload => {
         const result = this.verifyOps(context, decodeOps(before, payload.ops), 'llm_verified');
         if (!result || !meaningful(result.proof)) return null;
         return { ...result, ...verifiedReasons(payload, result.proof, locale, before.nodes.map(node => node.title)) };

@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TripNode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { jsonObject, tripNodeOrderBy } from '../prisma/mappers';
+import { jsonObject, serializeNode, tripNodeOrderBy } from '../prisma/mappers';
 import type { TripWithNodes } from '../analysis/analysis.service';
 import { json } from './planning.service';
-import { CalmProof, NodeType, TripSnapshot } from '@huaixu/shared';
+import { CalmProof, delayUnlockedNodes, NodeType, TripSnapshot } from '@huaixu/shared';
 import { CandidateService } from './candidate.service';
 import { TencentMapProvider } from '../insights/providers/tencent-map.provider';
 import type { RouteRequest } from '../insights/providers/types';
@@ -50,10 +50,11 @@ const adjustmentReasons = {
   },
 };
 interface PreviewInput {
-  action: AdjustmentAction; selectedDate?: string; nodeId?: string; text?: string; locale?: Locale; result?: PreviewInfo;
+  action: AdjustmentAction; selectedDate?: string; nodeId?: string; text?: string;
+  locale?: Locale; result?: PreviewInfo; fromTime?: string;
 }
 const sameInput = (a: PreviewInput, b: PreviewInput) => a.action === b.action && a.selectedDate === b.selectedDate
-  && a.nodeId === b.nodeId && a.text === b.text && (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN');
+  && a.nodeId === b.nodeId && a.fromTime === b.fromTime && a.text === b.text && (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN');
 
 export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'rest_afternoon', timeZone: string, selectedDate?: string): NodeChange[] {
   const day = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
@@ -85,6 +86,21 @@ export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'r
   return changes;
 }
 
+// Reproduce an on-trip delay from its original stop, even when reconnecting later.
+// Never accept client-supplied replacement times or move a locked booking.
+function onTripDelay(trip: TripWithNodes, { nodeId, selectedDate, fromTime }: PreviewInput): NodeChange[] {
+  const nodes = trip.nodes.map(serializeNode);
+  const first = nodes.find(node => node.id === nodeId);
+  if (!first || dayKey(first.startTime, trip.timeZone) !== selectedDate) return [];
+  const from = fromTime ?? first.startTime;
+  if (!Number.isFinite(Date.parse(from)) || dayKey(from, trip.timeZone) !== selectedDate) return [];
+  return delayUnlockedNodes(nodes, from, trip.timeZone).flatMap((node, index) => {
+    if (node === nodes[index]) return [];
+    const before = state(trip.nodes[index]);
+    return [{ nodeId: node.id, before, after: { ...before, startTime: node.startTime, endTime: node.endTime } }];
+  });
+}
+
 @Injectable()
 export class AdjustmentService {
   private readonly pending = new Map<string, {
@@ -103,8 +119,8 @@ export class AdjustmentService {
     return { id: change.id, expectedRevision: change.sourceRevision, resultRevision: change.resultRevision, changes: change.changes as unknown as NodeChange[], ...info };
   }
   async propose(tripId: string, userId: string, revision: number, action: AdjustmentAction, key: string,
-    selectedDate?: string, nodeId?: string, text?: string, locale: Locale = 'zh-CN') {
-    const input: PreviewInput = { action, selectedDate, nodeId, text, locale };
+    selectedDate?: string, nodeId?: string, text?: string, locale: Locale = 'zh-CN', fromTime?: string) {
+    const input: PreviewInput = { action, selectedDate, nodeId, text, locale, fromTime };
     // Coalesce retries in this API process while the model is still streaming.
     // Persisted replays continue to use the database's trip/key constraint.
     const request = JSON.stringify([userId, tripId, key]);
@@ -127,11 +143,14 @@ export class AdjustmentService {
       return this.view(existing);
     }
     if (trip.revision !== revision) throw new ConflictException('行程已变化，请先重新加载');
-    const { changes, result } = action === 'replace'
-      ? { changes: await this.replace(trip, nodeId, selectedDate), result: {
+    const { changes, result } = action === 'delay30'
+      ? { changes: onTripDelay(trip, input), result: { source: 'rules' } }
+      : action === 'replace'
+      ? { changes: await this.replace(trip, nodeId, selectedDate, !!text && /室内|室內|indoor/i.test(text)), result: {
         source: 'tencent_map', reasons: [adjustmentReasons.replace[locale]], explanationSource: 'deterministic',
       } }
       : await this.adjust(trip, action, text?.trim() ?? '', selectedDate, locale);
+    if (!changes.length) throw new BadRequestException('当天没有可顺延的安排');
     const change = await this.db.tripChange.upsert({
       where: { tripId_idempotencyKey: { tripId, idempotencyKey: key } },
       create: { tripId, idempotencyKey: key, sourceRevision: revision, changes: json(changes), before: json({ ...input, result }) }, update: {},
@@ -176,7 +195,7 @@ export class AdjustmentService {
     return changes;
   }
 
-  private async adjust(trip: TripWithNodes, action: Exclude<AdjustmentAction, 'replace'>, text: string,
+  private async adjust(trip: TripWithNodes, action: Exclude<AdjustmentAction, 'replace' | 'delay30'>, text: string,
     selectedDate: string | undefined, locale: Locale): Promise<{ changes: NodeChange[]; result: PreviewInfo }> {
     if (action === 'text' && !text) throw new BadRequestException('请说明想怎样调整行程');
     const command = action === 'text' ? matchAdjustment(text, trip.startDate, trip.endDate, selectedDate) : { action, selectedDate };
@@ -226,7 +245,7 @@ export class AdjustmentService {
         source: 'rules', proof: checked.proof, reasons: [adjustmentReasons[command.action][locale]],
         explanationSource: 'deterministic', ...info,
       } };
-    } else if (/^(?:优化路线|優化路線|减少折返|少走回头路|optimi[sz]e (?:my )?route)[！。.!]?$/i.test(text)) {
+    } else if (/^(?:优化路线|優化路線|减少折返|少走回头路|少走路|walk less|optimi[sz]e (?:my )?route)[！。.!]?$/i.test(text)) {
       const scoped = date ? { ...before, nodes: before.nodes.filter(n => dayKey(n.startTime, before.timeZone) === date) } : before;
       const verified = this.optimizer.verifyOps(context, solverCandidate(scoped, facts), 'solver');
       if (verified && (verified.proof.scoreDelta > 0 || verified.proof.commuteMinutesSaved > 0)) {
@@ -241,13 +260,14 @@ export class AdjustmentService {
     throw new BadRequestException({ message: '未找到符合要求且不影响固定安排和舒适度的调整，原行程保持不变。', ...info });
   }
 
-  private async replace(trip: Awaited<ReturnType<AdjustmentService['owned']>>, nodeId?: string, selectedDate?: string): Promise<NodeChange[]> {
+  private async replace(trip: Awaited<ReturnType<AdjustmentService['owned']>>, nodeId?: string, selectedDate?: string, indoor = false): Promise<NodeChange[]> {
     const index = trip.nodes.findIndex(node => node.id === nodeId), node = trip.nodes[index];
     const date = (value: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: trip.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
     if (!node || node.type !== NodeType.ATTRACTION || fixed(node) || (selectedDate && date(node.startTime) !== selectedDate)) throw new BadRequestException('请选择当天尚未完成、未固定的景点');
     if (node.latitude === null || node.longitude === null) throw new BadRequestException('这个地点缺少坐标，请先在节点编辑中选定地图位置');
     const signal = AbortSignal.timeout(6500);
-    const pool = await this.candidates.search({ ...EMPTY_PROFILE, destination: trip.destination.replace(/市$/, ''), mood: 'slow', days: 1 }, signal);
+    const candidates = await this.candidates.search({ ...EMPTY_PROFILE, destination: trip.destination.replace(/市$/, ''), mood: indoor ? 'culture' : 'slow', days: 1 }, signal);
+    const pool = indoor ? candidates.filter(place => /博物馆|美术馆|展览馆|科技馆|艺术馆/.test(place.category + place.title)) : candidates;
     const distance = (lat: number, lng: number) => Math.hypot((lat - node.latitude!) * 111, (lng - node.longitude!) * 111 * Math.cos(lat * Math.PI / 180));
     const place = pool.filter(candidate => candidate.id !== meta(node).placeId && !trip.nodes.some(n => n.title === candidate.title) && distance(candidate.latitude, candidate.longitude) <= 2).sort((a, b) => distance(a.latitude, a.longitude) - distance(b.latitude, b.longitude))[0];
     if (!place || signal.aborted) throw new BadRequestException('附近暂时没有找到可靠的替代地点；原安排保持不变');
@@ -284,7 +304,16 @@ export class AdjustmentService {
     if (preview.resultRevision) return this.view(preview);
     if (preview.sourceRevision !== expectedRevision || trip.revision !== expectedRevision) throw new ConflictException('预览已过期，请重新生成');
     const view = this.view(preview);
-    if (view.source !== 'tencent_map') {
+    const input = preview.before as unknown as PreviewInput;
+    if (input.action === 'delay30') {
+      // An explicit delay can lower the comfort score. Recheck the deterministic
+      // schedule and buffers instead of treating this as an optimization.
+      const fresh = onTripDelay(trip, input);
+      if (!fresh.length || fresh.length !== view.changes.length || fresh.some(({ nodeId, after }, i) => {
+        const change = view.changes[i];
+        return nodeId !== change.nodeId || after.startTime !== change.after.startTime || after.endTime !== change.after.endTime;
+      })) throw new ConflictException('行程已变化，请重新顺延');
+    } else if (view.source !== 'tencent_map') {
       // Recheck the exact preview against fresh facts without a second AI call.
       // External requests finish before the revision-fenced write transaction.
       const context = await this.optimizer.prepare(trip);

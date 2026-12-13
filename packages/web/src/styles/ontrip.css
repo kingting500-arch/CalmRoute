@@ -1,0 +1,95 @@
+main:has(.ontrip) { margin-top: clamp(4px, 1.3vw, 20px); }
+.ontrip {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 930px);
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.ontrip-head, .ontrip-head a, .ontrip-meta, .ontrip-actions, .ontrip-actions a,
+.ontrip-links, .ontrip-depart strong, .ontrip-pending span, .ontrip-synced, .ontrip-rest span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ontrip-head { color: var(--brand-pine); gap: 0; }
+.ontrip-head a { width: 44px; height: 44px; flex-shrink: 0; justify-content: center; margin-left: -10px; }
+.ontrip-head h1 { font: 650 20px/1.35 var(--font-ui); }
+.ontrip-head span { margin-left: auto; padding-left: 8px; flex-shrink: 0; color: var(--ink-secondary); font-size: var(--text-meta); }
+.ontrip-offline {
+  background: var(--risk-warning-bg);
+  border: 1px solid #e7cba8;
+  border-radius: 12px;
+  color: #844616;
+  justify-content: start;
+  gap: 7px;
+}
+.ontrip-cards, .ontrip-rest { display: grid; gap: 12px; }
+.ontrip .surface { border-radius: 16px; min-width: 0; }
+.ontrip-card, .ontrip-delay { padding: clamp(15px, 2.4vw, 24px); }
+.ontrip-current { border-left: 4px solid var(--brand-sage); }
+.ontrip-meta { font-size: 14px; color: var(--ink-secondary); flex-wrap: wrap; }
+.ontrip-meta svg { margin-left: auto; }
+.ontrip-card h2 { margin-block: 4px 6px; font-size: clamp(21px, 2.3vw, 26px); }
+.ontrip-next { color: var(--bg-surface); background: var(--brand-pine); border-color: var(--brand-pine); }
+.ontrip-next .ontrip-meta, .ontrip-next p { color: var(--brand-sage-soft); }
+.ontrip-depart { font-size: 14px; }
+.ontrip-depart strong { color: #f9cfab; margin-top: 4px; font-weight: 600; }
+.ontrip-actions { margin-top: 12px; flex-wrap: wrap; gap: 6px; font-size: 14px; }
+.ontrip-links { gap: 0; flex: 2 1 auto; }
+.ontrip-actions a, .ontrip-actions button {
+  padding-inline: 8px;
+  min-height: 44px;
+  border-radius: 10px;
+  color: var(--brand-pine);
+  background: var(--brand-sage-soft);
+  flex: 1 0 auto;
+  gap: 4px;
+  justify-content: center;
+  font-weight: 600;
+}
+.ontrip-actions a { background: var(--bg-muted); }
+.ontrip-actions a:first-child { border-radius: 10px 0 0 10px; }
+.ontrip-actions a + a { border-left: 1px solid var(--border-hairline); border-radius: 0 10px 10px 0; }
+.ontrip-next a { background: var(--bg-surface); }
+.ontrip-next button { color: var(--bg-surface); background: rgb(255 255 255 / 16%); }
+.ontrip-actions button:last-child { background: none; font-weight: 500; flex: 0 1 auto; padding: 0; }
+.ontrip-actions a:hover, .ontrip-actions button:enabled:hover { text-decoration: underline; text-underline-offset: 4px; }
+.ontrip-delay h2 { font-size: 16px; }
+.ontrip-late {
+  width: 100%;
+  min-height: 48px;
+  margin-block: 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 11px;
+  color: var(--brand-pine);
+  font-weight: 650;
+  gap: 8px;
+}
+.ontrip-late:enabled:hover { background: var(--brand-sage-soft); }
+.ontrip-delay p, .ontrip-pending, .ontrip-synced, .ontrip-rest { font-size: var(--text-meta); }
+.ontrip-pending, .ontrip-synced { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; color: var(--brand-pine); }
+.ontrip-pending button { text-decoration: underline; text-underline-offset: 4px; }
+.ontrip-rest li {
+  padding: 10px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border-left: 4px solid var(--accent-apricot);
+  background: var(--accent-apricot-soft);
+  color: var(--ink-secondary);
+}
+.ontrip-rest h3 { font-size: var(--text-body); font-weight: 600; color: var(--ink-primary); }
+.ontrip-rest span { flex-shrink: 0; }
+@media (min-width: 760px) {
+  .ontrip { gap: 16px; }
+  .ontrip-head h1 { font-size: 24px; }
+  .ontrip-cards, .ontrip-rest { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+  .ontrip-card { display: flex; flex-direction: column; }
+  .ontrip-card:only-child { grid-column: 1 / -1; }
+  .ontrip-actions { margin-top: auto; padding-top: 16px; }
+  .ontrip-delay { display: grid; gap: 4px 14px; grid-template-columns: 1fr auto; align-items: center; }
+  .ontrip-late { grid-area: 1 / 2 / span 2; margin: 0; padding-inline: 28px; }
+}

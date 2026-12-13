@@ -207,7 +207,11 @@ export class InsightsService {
   ) {}
 
   async getInsights(tripId: string, userId: string): Promise<TripInsight> {
-    return (await this.resolveSnapshot(tripId, userId)).result;
+    const { record, result } = await this.resolveSnapshot(tripId, userId);
+    if (!record.expiresAt || record.expiresAt.getTime() <= Date.now()) return result;
+    const { routes, places, weather }: InsightEnrichments = parseObject(record.enrichments);
+    if (!routes && !places && !weather) return result;
+    return { ...result, facts: { routes, places, weather } };
   }
 
   async refresh(tripId: string, userId: string): Promise<TripInsight> {
@@ -661,7 +665,7 @@ export class InsightsService {
           expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
         },
       });
-      return merged;
+      return { ...merged, facts: { routes: enrichments.routes, places: enrichments.places, weather: enrichments.weather } };
     } finally {
       if (providerAbortBudget) clearTimeout(providerAbortBudget);
       if (providerHardBudget) clearTimeout(providerHardBudget);

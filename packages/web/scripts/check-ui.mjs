@@ -32,14 +32,17 @@ export async function checkUI(browser, origin, capture = async () => {}) {
           return route.fulfill({ json: Object.values(recordings).map(demo => demo.localized[locale].summary) });
         }
         if (path === '/api/trips/sample') return route.fulfill({ json: { trip: {
-          ...hangzhou.trip, id: 'sample', nodes: hangzhou.beforeSnapshot.nodes,
+          ...hangzhou.trip, id: 'sample', nodes: hangzhou.beforeSnapshot.nodes.map(n => ({ ...n, tripId: 'sample' })),
         } } });
+        if (path === '/api/trips/sample/insights') return route.fulfill({ json: {
+          tripId: 'sample', tripRevision: hangzhou.trip.revision, recommendations: [],
+        } });
         if (path === '/api/trips/sample/optimize/opt') return route.fulfill({ json: {
           ...hangzhou, id: 'opt', tripId: 'sample', locale: 'en', verifiedReasons: hangzhou.localized.en.reasons,
         } });
         if (path === '/api/shares/link') return route.fulfill({ json: {
-          trip: { ...hangzhou.trip, nodes: hangzhou.beforeSnapshot.nodes.map(({ id, startTime, endTime, title, type }) =>
-            ({ id, startTime, endTime, title, type })) }, proof: hangzhou.proof,
+          trip: { ...hangzhou.trip, nodes: hangzhou.beforeSnapshot.nodes.map(({ id, tripId, startTime, endTime, title, type, location, sortOrder }) =>
+            ({ id, tripId, startTime, endTime, title, type, location, sortOrder })) }, proof: hangzhou.proof,
         } });
         if (path === '/api/status') return route.fulfill({ json: {
           configured: false, lastHour: { count: 0, successRate: null, avgLatencyMs: null },
@@ -92,11 +95,14 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       const times = () => page.locator('time').allTextContents();
       const before = await times();
       await page.getByRole('button', { name: /30 minutes/ }).click();
+      await page.locator('.ontrip-pending').waitFor();
       assert.notDeepEqual(await times(), before);
       await page.getByRole('button', { name: 'Reset times' }).click();
+      await page.locator('.ontrip-pending').waitFor({ state: 'hidden' });
       assert.deepEqual(await times(), before);
       await page.goto(origin + '/trips/sample');
       await page.locator('time').first().waitFor();
+      const workbenchTimes = await times();
       await page.goto(origin + '/trips/sample/optimize/opt');
       await page.locator('.after time').first().waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
@@ -122,12 +128,14 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       await page.getByText('Gateway not configured').waitFor();
       await page.goto(origin + '/s/link');
       await page.locator('time').first().waitFor();
+      const sharedTimes = await times();
       assert.deepEqual(calls.slice(publicCalls), ['/api/status', '/api/shares/link']);
       unavailable = true;
       for (const path of ['/trips/sample', '/trips/sample/optimize/opt', '/s/link']) {
         await page.goto(origin + path);
         await page.getByText(/Saved copy/).waitFor();
-        assert.deepEqual(await times(), path.endsWith('/opt') ? optimized : before);
+        assert.deepEqual(await times(), path.endsWith('/opt') ? optimized
+          : path === '/trips/sample' ? workbenchTimes : sharedTimes);
       }
       assert.deepEqual(errors, []);
       console.log(width + 'px: locales, counters, recorded demos, local shift, IndexedDB recovery, zero console errors');

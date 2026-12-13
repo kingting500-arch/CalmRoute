@@ -1,17 +1,9 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Trip } from '@huaixu/shared';
-import { ArrowRight, Clock3 } from 'lucide-react';
+import { Link } from 'react-router';
+import { ArrowRight } from 'lucide-react';
 import { useLocale } from '../i18n';
-import { api, ApiError } from '../lib/api';
-import { loadShare, loadTrip, recording } from '../lib/travel';
-import { shiftLate } from '../lib/offline';
-import { useShell } from '../lib/pwa';
+import { ApiError } from '../lib/api';
 import { useTrips } from '../components/AppShell';
-import { Metrics, Missing, Source, Timeline } from '../components/Itinerary';
-import cover from '../assets/v2/hangzhou-cover.jpg';
-import small from '../assets/v2/hangzhou-cover-420.webp';
+import { Missing } from '../components/Itinerary';
 
 function Waiting({ error }: { error: Error | null }) {
   const { t } = useLocale();
@@ -29,100 +21,5 @@ export function TripsPage() {
     {query.data.map(trip => <Link key={trip.id} to={'/trips/' + trip.id} className="row trip-link">
       <div><h2>{trip.title}</h2><p>{trip.startDate} – {trip.endDate}</p></div><ArrowRight />
     </Link>)}
-  </section>;
-}
-
-function OnTheGo({ trip }: { trip: Trip }) {
-  const { t } = useLocale();
-  const [delayed, setDelayed] = useState(false);
-  const nodes = trip.nodes ?? [];
-  const zone = trip.timeZone ?? 'Asia/Shanghai';
-  const now = new Date();
-  const day = new Intl.DateTimeFormat('en', { timeZone: zone });
-  const active = nodes.some(node => day.format(new Date(node.startTime)) === day.format(now));
-  // Recorded samples are pinned to a Monday. Replay their first day outside its date.
-  const from = trip.origin === 'demo' && !active && nodes.length ? nodes[0].startTime : now.toISOString();
-  const preview = delayed ? shiftLate(nodes, from, zone) : nodes;
-  return <>
-    <button className="action" aria-pressed={delayed} onClick={() => setDelayed(!delayed)}>
-      <Clock3 size={18} />{t(delayed ? 'reset' : 'late')}
-    </button>
-    <p role="status">{t('localOnly')}</p>
-    <Timeline nodes={preview} zone={zone} />
-    <Link className="text-button" to={'/trips/' + trip.id}>{t('open')}</Link>
-  </>;
-}
-
-export function TripPage({ today = false }: { today?: boolean }) {
-  const { id = '' } = useParams();
-  const { locale, t } = useLocale();
-  const online = useShell(state => state.online);
-  const navigate = useNavigate();
-  const cache = useQueryClient();
-  const query = useQuery({ queryKey: ['trip', id, locale], queryFn: () => loadTrip(id, locale) });
-  const trip = query.data?.value;
-  const optimize = useMutation({
-    mutationFn: async () => recording(id, locale)?.optimization ?? api.optimize(id, { expectedRevision: trip?.revision }),
-    onSuccess: result => {
-      cache.setQueryData(['proof', id, result.id, locale], { value: result, recorded: query.data?.recorded });
-      navigate('/trips/' + id + '/optimize/' + result.id);
-    },
-  });
-  if (!query.data || !trip || query.error) return <Waiting error={query.error} />;
-  return <section className="sheet surface">
-    <h1>{trip.title}</h1><Source {...query.data} />
-    {today ? <OnTheGo key={id} trip={trip} /> : <>
-      {trip.destination === '杭州' && <img className="cover" src={cover} srcSet={small + ' 420w, ' + cover + ' 700w'} sizes="(max-width: 640px) 92vw, 700px" alt="" />}
-      <Timeline nodes={trip.nodes ?? []} zone={trip.timeZone ?? 'Asia/Shanghai'} />
-      <div className="row">
-        <Link className="text-button" to={'/trips/' + id + '/today'}>{t('today')}</Link>
-        <button className="action" disabled={optimize.isPending || (!query.data.recorded && (!online || !!query.data.savedAt))}
-          onClick={() => optimize.mutate()}>{t(query.data.recorded ? 'view' : 'optimize')}</button>
-      </div>
-      {optimize.isError && <p role="alert">{t('unavailable')}</p>}
-    </>}
-  </section>;
-}
-
-export function SharePage() {
-  const { token = '' } = useParams();
-  const { t } = useLocale();
-  const navigate = useNavigate();
-  const cache = useQueryClient();
-  const online = useShell(state => state.online);
-  const query = useQuery({ queryKey: ['share', token], queryFn: () => loadShare(token), staleTime: 0 });
-  const fork = useMutation({
-    mutationFn: () => api.fork(token),
-    onSuccess: ({ trip }) => {
-      void cache.invalidateQueries({ queryKey: ['trips'] });
-      navigate('/trips/' + trip.id);
-    },
-  });
-  if (query.error instanceof ApiError && [403, 404, 410].includes(query.error.status)) return <Missing kind="expired" />;
-  if (!query.data || query.error) return <Waiting error={query.error} />;
-  const { trip, proof } = query.data.value;
-  return <section className="sheet surface">
-    <p>{t('share')}</p><h1>{trip.title}</h1><Source {...query.data} />
-    {proof && <Metrics proof={proof} after />}
-    <Timeline nodes={trip.nodes} zone={trip.timeZone} />
-    <button disabled={!!query.data.savedAt || !online || fork.isPending} className="action" onClick={() => fork.mutate()}>{t('fork')}</button>
-    {fork.isError && <p role="alert">{t('unavailable')}</p>}
-  </section>;
-}
-
-export function StatusPage() {
-  const { t, locale } = useLocale();
-  const query = useQuery({ queryKey: ['status'], queryFn: api.status, staleTime: 0 });
-  if (!query.data || query.error) return <Waiting error={query.error} />;
-  const { configured, lastHour } = query.data;
-  return <section className="sheet surface">
-    <h1>{t('status')}</h1>
-    <p>{t(configured ? 'configured' : 'unconfigured')}</p>
-    <dl className="metrics">
-      <div><dt>{t('calls')}</dt><dd>{lastHour.count}</dd></div>
-      <div><dt>{t('success')}</dt><dd>{lastHour.successRate == null ? '—' : lastHour.successRate.toLocaleString(locale, { style: 'percent' })}</dd></div>
-      <div><dt>{t('latency')}</dt><dd>{lastHour.avgLatencyMs == null ? '—' : lastHour.avgLatencyMs + ' ms'}</dd></div>
-    </dl>
-    <button className="action" onClick={() => void query.refetch()}>{t('refresh')}</button>
   </section>;
 }

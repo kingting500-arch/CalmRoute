@@ -24,6 +24,8 @@ export interface OptimizeRequest {
   expectedRevision?: number;
   locale?: SupportedLocale;
   pace?: 'relaxed' | 'balanced' | 'compact';
+  /** Optional guidance for model refinement. Never overrides locks or the verifier. */
+  preference?: string;
   idempotencyKey?: string;
   /** Return the pending record immediately and subscribe to /:id/stream. */
   stream?: boolean;

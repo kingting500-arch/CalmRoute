@@ -9,3 +9,8 @@ export class ApplyRecommendationDto {
   @Length(8, 128)
   idempotencyKey!: string;
 }
+
+export class ApplyInsightDto extends ApplyRecommendationDto {
+  @IsString() @Length(1, 128) snapshotId!: string;
+  @IsString() @Length(1, 512) recommendationId!: string;
+}

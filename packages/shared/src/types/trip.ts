@@ -39,6 +39,7 @@ export interface Trip {
   updatedAt: string;
   userId: string;
   nodes?: TripNode[];
+  backupNodes?: TripNode[];
   analysis?: TripAnalysis;
   overview?: TripOverview;
 }

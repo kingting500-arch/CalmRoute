@@ -1,4 +1,4 @@
-# CalmRoute T5 接入约定
+# CalmRoute Web 接入约定
 
 所有路径均以 `/api` 开头。请求和响应类型从 `@huaixu/shared` 导入。时间点使用 RFC 3339，行程日期使用 `YYYY-MM-DD`。可传的 `locale` 为 `zh-CN`、`zh-TW` 或 `en`，省略时默认简体中文。切换语言时在生成、优化、导入和调整请求里显式传入当前语言。中文地点原名保留给地图使用。
 
@@ -31,10 +31,26 @@ const response = await fetch('/api/auth/guest', {
 
 ## 优化、应用与撤销
 
-1. 向 `POST /api/trips/:id/optimize` 发送 `OptimizeRequest`。同一请求的重试复用 `idempotencyKey`。默认等待预览完成，保留旧版的 `ops`、`candidate` 等字段。设置 `stream: true` 立即返回记录，使用 `id` 作为下文的 `optId`。
+1. 向 `POST /api/trips/:id/optimize` 发送 `OptimizeRequest`。可传 `pace`（`relaxed`、`balanced`、`compact`）及最多 120 字的 `preference`。偏好供模型精修参考，示例和仅求解器模式不调用模型。同一请求的重试复用 `idempotencyKey`。默认等待预览完成，保留旧版的 `ops`、`candidate` 等字段。设置 `stream: true` 立即返回记录，使用 `id` 作为下文的 `optId`。
 2. 用 `EventSource` 订阅 `GET /api/trips/:id/optimize/:optId/stream`。从 `onmessage` 的 `data` 解析 `OptStreamEvent`。阶段依次为 `reading → routing → solving → ai_refining → verifying → done`，跳过 AI 会标记 `skipped`。事件有编号，支持 Last-Event-ID 续传。收到 `done` 或 `error` 后调用 `close()`，避免浏览器自动重连。
 3. `GET /api/trips/:id/optimize/:optId` 返回 `TripOptimization`。比较 `beforeSnapshot` 和 `afterSnapshot`，展示 `proof`、`verifiedReasons` 和 `appliedOps`。`pending` 表示尚未应用，结果未生成时 `proof` 为 null。没有改进或操作列表为空时不显示应用按钮。
 4. 向同一路径的 `/apply` 发送 POST，请求体为 `ApplyOptimizationRequest`。省略 `selectedOpIndices` 表示全部应用，勾选时传非空、从零起算的下标数组。服务端按原顺序复核。响应 `OptimizationChangeResponse` 包含实际接受的操作、核验结果和新版本号。
 5. 向 `/undo` 发送 POST，建议将上一步返回的 `revision` 作为 `expectedRevision`。只允许撤销最近一次未被后续编辑覆盖的应用。应用或撤销后刷新行程。遇到 409 时重新读取行程和预览，保留新编辑。
 
 生产反向代理需传递原始 Host、HTTPS 协议和客户端地址。当前生产入口按一层代理解析 IP。上线前检查分享路径的访问日志脱敏是否同时覆盖 `/api/share/` 和 `/api/shares/`。
+
+## 工作台与在途模式
+
+以下路径均相对于 `/api/trips/:id`。所有者写请求沿用访客会话和版本校验。
+
+| 请求 | 参数与结果 |
+| --- | --- |
+| `PATCH /nodes/:nodeId` | 传 `expectedRevision` 和 `isLocked`。解锁后保留预约信息供再次锁定时恢复。完成或跳过时发送含 `executionStatus` 的完整 `metadata`。兼容原有的 `/api/nodes/:nodeId`。 |
+| `POST /nodes` | 传 `CreateNodeDto` 和可选的 `expectedRevision`。留白与用餐分别使用 `FREE_TIME`、`DINING`。 |
+| `GET /insights` | 返回 `TripInsight`，最近核验的路段、地点和天气可在有效期内通过 `facts` 读取。主动更新使用 `POST /insights/refresh`。 |
+| `POST /insights/apply` | 传 `snapshotId`、`recommendationId`、`expectedTripRevision` 和 `idempotencyKey`，工作台仅对 `one_tap` 建议直接应用。 |
+| `POST /adjustments/propose` | 兼容 `POST /adjustments`。传 `action`、`expectedRevision`、`idempotencyKey`、`locale` 和可选的 `selectedDate`。文本请求传 `text`，室内替换使用 `replace` 和 `nodeId`。 |
+| `POST /adjustments/:changeId/apply` | 传预览的 `expectedRevision`，只应用用户确认的局部变更。撤销使用 `POST /changes/:changeId/undo`。 |
+| `POST /share` | 从响应的 `shareToken` 生成同源 Web 链接 `/s/:token`，响应中的 `path` 仍供小程序使用。 |
+
+在途顺延使用独立的 `delay30` 动作，传入当前站 `nodeId`、当地日期 `selectedDate` 和点击时刻 `fromTime`（RFC 3339）。客户端与服务端共用 `delayUnlockedNodes`。重连时复用同一幂等键，逐站比对预览时间后再应用。原有 `later` 仍为推迟一小时。

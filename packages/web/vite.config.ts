@@ -1,4 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type PreviewServer, type ViteDevServer } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -16,6 +17,7 @@ function localAnalytics(server: ViteDevServer | PreviewServer) {
 const proxy = { '/api': { target: 'http://localhost:3000', changeOrigin: false } };
 
 export default defineConfig({
+  resolve: { alias: [{ find: /^@huaixu\/shared$/, replacement: fileURLToPath(new URL('../shared/src/index.ts', import.meta.url)) }] },
   server: { proxy },
   preview: { proxy },
   plugins: [

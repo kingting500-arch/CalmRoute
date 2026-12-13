@@ -1,5 +1,8 @@
-import type { ShareView, Trip, TripNode, TripOptimization } from '@huaixu/shared';
+import type { ShareView, Trip, TripOptimization } from '@huaixu/shared';
 import type { Dexie, Table } from 'dexie';
+import type { OnTripDraft } from './ontrip';
+
+export { delayUnlockedNodes as shiftLate, isLocked as isFixed } from '@huaixu/shared';
 
 export interface Snapshot<T> {
   value: T;
@@ -8,6 +11,7 @@ export interface Snapshot<T> {
 
 type Snapshots = Dexie & {
   trips: Table<Snapshot<Trip>, [string, string]>;
+  today: Table<OnTripDraft, [string, string]>;
   optimizations: Table<Snapshot<TripOptimization>, [string, string, string]>;
   shares: Table<Snapshot<ShareView>, string>;
 };
@@ -17,6 +21,7 @@ async function openSnapshots() {
   const { default: Database } = await import('dexie');
   const db = new Database('CalmRoute') as Snapshots;
   db.version(1).stores({ trips: ',value.userId', optimizations: '', shares: '' });
+  db.version(2).stores({ today: '' });
   return db;
 }
 
@@ -44,7 +49,10 @@ export async function saveTrip(guestId: string, value: Trip) {
 }
 
 export function readTrip(guestId: string, id: string) {
-  return cached(db => db.trips.get([guestId, id]));
+  return cached(async db => {
+    const local = await db.today.get([guestId, id]);
+    return local ? { value: local.value, savedAt: local.savedAt } : db.trips.get([guestId, id]);
+  });
 }
 
 export async function listSavedTrips(guestId: string): Promise<Trip[]> {
@@ -78,47 +86,17 @@ export async function deleteShare(token: string) {
   await cached(db => db.shares.delete(token));
 }
 
-// Same lock semantics as shared/insights/schedule, including legacy metadata.
-export function isFixed({ isLocked, metadata }: TripNode): boolean {
-  return isLocked === true || metadata.locked === true || metadata.isLocked === true
-    || metadata.fixedAnchor === true || metadata.anchorKind != null
-    || metadata.executionStatus === 'done' || metadata.executionStatus === 'skipped';
+// Keep the pending snapshot separate: background GETs may refresh the synced
+// itinerary, but must not erase offline actions or advance its last-sync clock.
+export function readOnTrip(guestId: string, id: string) {
+  return cached(db => db.today.get([guestId, id]));
 }
 
-function reserveBefore(node: TripNode): number {
-  const { anchorKind, bufferMinutes, kind, isBuffer } = node.metadata;
-  if (anchorKind === 'arrival' || kind === 'buffer' || isBuffer) return 0;
-  if (typeof bufferMinutes === 'number') return Math.max(0, bufferMinutes);
-  return node.type === 'TRANSPORT' ? 30 : 0;
+export async function saveOnTrip(draft: OnTripDraft) {
+  const { userId, id } = draft.value;
+  return Boolean(await cached(db => db.today.put(draft, [userId, id])));
 }
 
-/** A local preview only. Work backwards so an immovable stop also protects its approach. */
-export function shiftLate(nodes: TripNode[], fromTime: string, timeZone: string): TripNode[] {
-  const delay = 30 * 60_000;
-  const now = Date.parse(fromTime);
-  const calendar = new Intl.DateTimeFormat('en', { timeZone });
-  const today = calendar.format(now);
-  const result = [...nodes];
-  const order = nodes.map((node, i) => ({ i, start: Date.parse(node.startTime), end: Date.parse(node.endTime) }))
-    .sort((a, b) => b.start - a.start);
-
-  let nextStart = Infinity;
-  for (const { i, start, end } of order) {
-    const node = nodes[i];
-    if (isFixed(node)) {
-      nextStart = Math.min(nextStart, start - reserveBefore(node) * 60_000);
-    } else if (end > now && end + delay <= nextStart && calendar.format(start) === today
-      && calendar.format(end + delay - 1) === today) {
-      // End times are exclusive, so 24:00 is a valid end for today's last stop.
-      result[i] = {
-        ...node,
-        startTime: new Date(start + delay).toISOString(),
-        endTime: new Date(end + delay).toISOString(),
-      };
-      nextStart = start + delay;
-    } else {
-      nextStart = Math.min(nextStart, start);
-    }
-  }
-  return result;
+export async function clearOnTrip(guestId: string, id: string) {
+  await cached(db => db.today.delete([guestId, id]));
 }

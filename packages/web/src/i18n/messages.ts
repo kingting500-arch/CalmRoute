@@ -1,12 +1,14 @@
 import { importMessages } from './import';
 import { planMessages } from './plan';
 import { showcaseMessages } from './showcase';
+import { workbenchMessages } from './workbench';
 
 // Every key must have all three translations. Place names stay as supplied by the API.
 const messages = {
   ...importMessages,
   ...planMessages,
   ...showcaseMessages,
+  ...workbenchMessages,
   brand: ['槐序行澜', '槐序行瀾', '槐序行澜'],
   language: ['选择语言', '選擇語言', 'Language'],
   trips: ['我的行程', '我的行程', 'My Trips'],
