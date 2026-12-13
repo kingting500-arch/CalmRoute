@@ -131,6 +131,7 @@ export class ImportService {
         data: {
           userId, origin: 'import', title: dto.title?.trim() || dto.destination?.trim().slice(0, 80) || nodes[0].title.slice(0, 80),
           destination: dto.destination?.trim() ?? '', startDate, endDate, timeZone: 'Asia/Shanghai',
+          metadata: { preferredTransport: 'drive' },
           nodes: { createMany: { data: nodes } },
         },
         include: { nodes: { orderBy: tripNodeOrderBy() } },

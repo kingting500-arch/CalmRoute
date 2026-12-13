@@ -214,6 +214,33 @@ describe('12 end-to-end schedule pitfalls', () => {
   });
 });
 
+describe('optimizer transport preferences', () => {
+  it('uses driving for every leg of an older import without a preference and resolves a 30-minute overlap', async () => {
+    const { trip, run, getRoutes } = setup([
+      stop('a', '09:00', '10:30', { longitude: 120.10, metadata: { locked: true } }),
+      stop('b', '10:00', '11:00', { longitude: 120.16 }),
+      stop('c', '12:00', '13:00', { longitude: 120.22, metadata: { locked: true } }),
+    ], { minutes: 15 });
+    trip.origin = 'import';
+    trip.metadata = {};
+
+    const result = await run();
+    const pairs = getRoutes.mock.calls.flatMap(([requests]) => requests);
+    expect(pairs).toHaveLength(6);
+    expect(new Set(pairs.map(pair => pair.mode))).toEqual(new Set(['driving']));
+    expect(result.before.pitfalls.map(item => item.category)).toContain('time_overlap');
+    expect(result.source).toBe('solver');
+    expect(result.after.pitfalls).toEqual([]);
+  });
+
+  it('honors an explicit walking mode stored in trip metadata', async () => {
+    const { trip, run, getRoutes } = setup([stop('a', '09:00', '10:00'), stop('b', '10:30', '11:30')]);
+    trip.metadata = { preferredTransport: 'walking' };
+    await run();
+    expect(getRoutes.mock.calls[0][0][0].mode).toBe('walking');
+  });
+});
+
 describe('hybrid selection and provider failures', () => {
   it('rejects a model that hides a stale ten-minute transit slot in a forty-minute gap', async () => {
     const { run, fetch } = setup([

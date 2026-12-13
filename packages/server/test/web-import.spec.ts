@@ -21,7 +21,7 @@ function fixture(configured = true) {
   const now = new Date();
   const trip = {
     create: vi.fn(({ data }) => ({
-      ...data, id: 'trip', revision: 1, metadata: {}, createdAt: now, updatedAt: now,
+      metadata: {}, ...data, id: 'trip', revision: 1, createdAt: now, updatedAt: now,
       nodes: data.nodes.createMany.data.map((node: ImportRow, i: number) => ({
         ...node, id: String(i), tripId: 'trip', createdAt: now, updatedAt: now, notes: '', location: '',
       })),
@@ -124,6 +124,14 @@ it('checks draft ownership and expiry before creating a trip', async () => {
     where: { id: 'draft', userId: 'wrong-user', expiresAt: { gt: expect.any(Date) } },
   });
   expect(trip.create).not.toHaveBeenCalled();
+});
+
+it('persists driving as the default transport for a pasted trip', async () => {
+  const { service, trip } = fixture(false);
+  const { draftId, rows } = await service.extract('u', { text: '09:00-10:30 灵隐寺\n10:00-11:00 杭州东站' });
+  const result = await service.commit('u', { draftId, rows, startDate: '2026-12-10', destination: '杭州' });
+  expect(trip.create.mock.calls[0][0].data.metadata).toMatchObject({ preferredTransport: 'drive' });
+  expect(result.trip.metadata?.preferredTransport).toBe('drive');
 });
 
 it('validates HTTP payloads and commits confirmed locks and overlaps for diagnosis without leaking paste text', async () => {

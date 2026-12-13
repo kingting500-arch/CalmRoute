@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
-  compareTripNodes, CoverageStatus, NodeType, PlaceFact, RouteFact, ScheduleFacts, TravelTimeMatrix,
+  compareTripNodes, CoverageStatus, NodeType, PlaceFact, PreferredTransport, RouteFact, ScheduleFacts, TravelTimeMatrix,
   TripNode, TripSnapshot, WeatherDailyFact,
 } from '@huaixu/shared';
 import { QWeatherProvider } from '../insights/providers/qweather.provider';
@@ -10,6 +10,11 @@ import { distanceKm, groupDays, isLocked, isStop } from './schedule-utils';
 
 const ROUTE_BATCH = 20; // TencentMapProvider processes at most 20 pairs per call.
 type Days = Map<string, TripNode[]>;
+
+function optimizerRoadMode(transportPreference?: PreferredTransport | 'walking') {
+  // Trip metadata is raw JSON and can specify walking outside the typed preferences.
+  return transportPreference === 'walking' ? 'walking' : roadMode(transportPreference, 'driving');
+}
 
 function* directedPairs(days: Days): Generator<[TripNode, TripNode]> {
   // Cover the original itinerary first, even if the provider times out midway.
@@ -43,7 +48,7 @@ export class OptimizerFacts {
   async collect(snapshot: TripSnapshot): Promise<ScheduleFacts> {
     const days = groupDays(snapshot.nodes.filter(isStop).sort(compareTripNodes), snapshot.timeZone);
     const transportPreference = snapshot.metadata?.preferredTransport;
-    const mode = roadMode(transportPreference);
+    const mode = optimizerRoadMode(transportPreference);
     const routes: RouteFact[] = [];
     const places = new Map<string, PlaceFact>();
     const matrix: Record<string, Record<string, number>> = Object.create(null);
