@@ -1,0 +1,33 @@
+:root {
+  --bg-paper: #FAF8F2;
+  --bg-surface: #FFFEFA;
+  --bg-muted: #F3EFE7;
+  --border-hairline: #E0E5DA;
+  --brand-pine: #1F4E43;
+  --brand-pine-hover: #173B33;
+  --brand-sage: #2A5C4D;
+  --brand-sage-soft: #E8EEE4;
+  --accent-apricot: #E89B6C;
+  --accent-apricot-soft: #FDF2EB;
+  --ink-primary: #1E2622;
+  --ink-secondary: #59665E;
+  --ink-muted: #7A867F;
+  --risk-blocking: #B83B2E;
+  --risk-blocking-bg: #FCEEEB;
+  --risk-warning: #B86B1B;
+  --risk-warning-bg: #FDF4E7;
+  --risk-tip: #3D6B5E;
+  --font-display: 'Fraunces', 'Newsreader', Georgia, 'Noto Serif SC', 'Noto Serif TC', 'Songti SC', STSong, SimSun, serif;
+  --font-ui: Inter, -apple-system, 'PingFang SC', 'PingFang TC', 'Microsoft YaHei', 'Microsoft JhengHei', sans-serif;
+  --text-section: 1.25rem;
+  --text-body: 0.9375rem;
+  --text-meta: 0.8125rem;
+  --warm-shadow: 0 12px 34px -14px rgb(89 70 40 / 14%), 0 2px 4px rgb(89 70 40 / 3%);
+  --recessed: inset 0 1px 3px rgb(77 54 24 / 6%);
+  --gutter: clamp(18px, 4vw, 56px);
+}
+
+:lang(zh-TW) {
+  --font-display: 'Fraunces', 'Newsreader', Georgia, 'Noto Serif TC', 'Songti TC', PMingLiU, serif;
+  --font-ui: Inter, -apple-system, 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+}

@@ -9,7 +9,7 @@ if (!scriptName) {
 }
 
 const clientBuild = scriptName === 'build:client';
-const packages = clientBuild ? ['client'] : ['shared', 'server', 'client'];
+const packages = clientBuild ? ['client'] : ['shared', 'server', 'client', 'web'];
 for (const name of packages) {
   if (name === 'client' && !existsSync(join('packages', name))) {
     console.log(`[quality] Skipping ${scriptName}: packages/client is absent.`);

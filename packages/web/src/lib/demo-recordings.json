@@ -1,0 +1,1489 @@
+{
+  "hangzhou-2d-messy": {
+    "localized": {
+      "zh-CN": {
+        "summary": {
+          "slug": "hangzhou-2d-messy",
+          "destination": "杭州",
+          "title": "杭州两日，赶得上高铁吗？",
+          "description": "西湖和断桥撞了时间，周一又遇闭馆。少走折返路，守住 17:10 的高铁。",
+          "days": 2,
+          "nodeCount": 9
+        },
+        "reasons": [
+          "舒适度 10 → 92，预计节省通勤时间 76 分钟。"
+        ]
+      },
+      "zh-TW": {
+        "summary": {
+          "slug": "hangzhou-2d-messy",
+          "destination": "杭州",
+          "title": "杭州兩日，趕得上高鐵嗎？",
+          "description": "西湖和斷橋撞了時間，週一又遇閉館。少走回頭路，趕上 17:10 的高鐵。",
+          "days": 2,
+          "nodeCount": 9
+        },
+        "reasons": [
+          "舒適度 10 → 92，預計節省通勤時間 76 分鐘。"
+        ]
+      },
+      "en": {
+        "summary": {
+          "slug": "hangzhou-2d-messy",
+          "destination": "杭州",
+          "title": "Two days in Hangzhou",
+          "description": "Overlapping lake visits, a Monday closure and a long detour before the 17:10 train.",
+          "days": 2,
+          "nodeCount": 9
+        },
+        "reasons": [
+          "Comfort score 10 → 92. Estimated travel time saved: 76 min."
+        ]
+      }
+    },
+    "trip": {
+      "userId": "recorded-guest",
+      "origin": "demo",
+      "title": "杭州两日，赶得上高铁吗？",
+      "destination": "杭州",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "hangzhou-2d-messy",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "createdAt": "2026-12-14T00:00:00.000Z",
+      "updatedAt": "2026-12-14T00:00:00.000Z",
+      "id": "recorded-hangzhou-2d-messy",
+      "revision": 1,
+      "timeZone": "Asia/Shanghai",
+      "status": "draft",
+      "coverImage": "",
+      "comfortScore": null,
+      "shareToken": null,
+      "shareExpiresAt": null
+    },
+    "beforeSnapshot": {
+      "tripId": "recorded-hangzhou-2d-messy",
+      "revision": 1,
+      "destination": "杭州",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "hangzhou-2d-messy",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "nodes": [
+        {
+          "title": "西湖湖滨公园",
+          "location": "西湖湖滨公园",
+          "latitude": 30.2541,
+          "longitude": 120.1598,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T01:00:00.000Z",
+          "endTime": "2026-12-14T02:40:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-0",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "断桥残雪",
+          "location": "断桥残雪",
+          "latitude": 30.259,
+          "longitude": 120.1486,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T02:00:00.000Z",
+          "endTime": "2026-12-14T03:10:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-1",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "浙江省博物馆（孤山馆区）",
+          "location": "浙江省博物馆（孤山馆区）",
+          "latitude": 30.2538,
+          "longitude": 120.1386,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T03:15:00.000Z",
+          "endTime": "2026-12-14T04:40:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "closedWeekdays": [
+              1
+            ]
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-2",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "灵隐寺",
+          "location": "灵隐寺",
+          "latitude": 30.2408,
+          "longitude": 120.1013,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T04:45:00.000Z",
+          "endTime": "2026-12-14T06:45:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "closeTime": "17:00"
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-3",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "河坊街",
+          "location": "河坊街",
+          "latitude": 30.236,
+          "longitude": 120.1695,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T06:50:00.000Z",
+          "endTime": "2026-12-14T07:50:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-4",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "西溪国家湿地公园",
+          "location": "西溪国家湿地公园",
+          "latitude": 30.2696,
+          "longitude": 120.061,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T08:00:00.000Z",
+          "endTime": "2026-12-14T09:30:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true,
+            "closeTime": "17:30"
+          },
+          "sortOrder": 5,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-5",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "雷峰塔",
+          "location": "雷峰塔",
+          "latitude": 30.2314,
+          "longitude": 120.1488,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T03:00:00.000Z",
+          "endTime": "2026-12-15T04:30:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 6,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-6",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "龙井村",
+          "location": "龙井村",
+          "latitude": 30.2181,
+          "longitude": 120.1004,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T06:20:00.000Z",
+          "endTime": "2026-12-15T08:30:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 7,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-7",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "杭州东站高铁",
+          "location": "杭州东站高铁",
+          "latitude": 30.2908,
+          "longitude": 120.2129,
+          "type": "TRANSPORT",
+          "startTime": "2026-12-15T09:10:00.000Z",
+          "endTime": "2026-12-15T10:10:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "locked": true,
+            "anchorKind": "departure",
+            "bufferMinutes": 35
+          },
+          "sortOrder": 8,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-8",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        }
+      ]
+    },
+    "proof": {
+      "scoreBefore": 10,
+      "scoreAfter": 92,
+      "scoreDelta": 82,
+      "commuteMinutesBefore": 234,
+      "commuteMinutesAfter": 158,
+      "commuteMinutesSaved": 76,
+      "blockedCountBefore": 7,
+      "blockedCountAfter": 0,
+      "backtrackIndexBefore": 0.715,
+      "backtrackIndexAfter": 0.15,
+      "routingCoverageRatio": 1,
+      "weatherCoverage": "not_requested",
+      "engineSource": "solver"
+    },
+    "appliedOps": [
+      {
+        "type": "to_backup",
+        "nodeId": "recorded-hangzhou-2d-messy-2"
+      },
+      {
+        "type": "move",
+        "nodeId": "recorded-hangzhou-2d-messy-4",
+        "beforeNodeId": "recorded-hangzhou-2d-messy-0"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-4",
+        "startTime": "2026-12-14T00:43:00.000Z",
+        "endTime": "2026-12-14T01:43:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-0",
+        "startTime": "2026-12-14T02:00:00.000Z",
+        "endTime": "2026-12-14T03:40:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-1",
+        "startTime": "2026-12-14T03:55:00.000Z",
+        "endTime": "2026-12-14T05:05:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-3",
+        "startTime": "2026-12-14T05:35:00.000Z",
+        "endTime": "2026-12-14T07:35:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-5",
+        "startTime": "2026-12-14T08:00:00.000Z",
+        "endTime": "2026-12-14T09:30:00.000Z"
+      },
+      {
+        "type": "move",
+        "nodeId": "recorded-hangzhou-2d-messy-7",
+        "beforeNodeId": "recorded-hangzhou-2d-messy-6"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-hangzhou-2d-messy-6",
+        "startTime": "2026-12-15T05:48:00.000Z",
+        "endTime": "2026-12-15T07:18:00.000Z"
+      }
+    ],
+    "afterSnapshot": {
+      "tripId": "recorded-hangzhou-2d-messy",
+      "revision": 1,
+      "destination": "杭州",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "hangzhou-2d-messy",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "nodes": [
+        {
+          "title": "河坊街",
+          "location": "河坊街",
+          "latitude": 30.236,
+          "longitude": 120.1695,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T00:43:00.000Z",
+          "endTime": "2026-12-14T01:43:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-4",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "西湖湖滨公园",
+          "location": "西湖湖滨公园",
+          "latitude": 30.2541,
+          "longitude": 120.1598,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T02:00:00.000Z",
+          "endTime": "2026-12-14T03:40:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-0",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "断桥残雪",
+          "location": "断桥残雪",
+          "latitude": 30.259,
+          "longitude": 120.1486,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T03:55:00.000Z",
+          "endTime": "2026-12-14T05:05:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-1",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "灵隐寺",
+          "location": "灵隐寺",
+          "latitude": 30.2408,
+          "longitude": 120.1013,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T05:35:00.000Z",
+          "endTime": "2026-12-14T07:35:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "closeTime": "17:00"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-3",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "西溪国家湿地公园",
+          "location": "西溪国家湿地公园",
+          "latitude": 30.2696,
+          "longitude": 120.061,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T08:00:00.000Z",
+          "endTime": "2026-12-14T09:30:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "outdoor": true,
+            "closeTime": "17:30"
+          },
+          "sortOrder": 5,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-5",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "龙井村",
+          "location": "龙井村",
+          "latitude": 30.2181,
+          "longitude": 120.1004,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T03:00:00.000Z",
+          "endTime": "2026-12-15T05:10:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 6,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-7",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "雷峰塔",
+          "location": "雷峰塔",
+          "latitude": 30.2314,
+          "longitude": 120.1488,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T05:48:00.000Z",
+          "endTime": "2026-12-15T07:18:00.000Z",
+          "metadata": {
+            "city": "杭州"
+          },
+          "sortOrder": 7,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-6",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        },
+        {
+          "title": "杭州东站高铁",
+          "location": "杭州东站高铁",
+          "latitude": 30.2908,
+          "longitude": 120.2129,
+          "type": "TRANSPORT",
+          "startTime": "2026-12-15T09:10:00.000Z",
+          "endTime": "2026-12-15T10:10:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "locked": true,
+            "anchorKind": "departure",
+            "bufferMinutes": 35
+          },
+          "sortOrder": 8,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-8",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        }
+      ],
+      "backupNodes": [
+        {
+          "title": "浙江省博物馆（孤山馆区）",
+          "location": "浙江省博物馆（孤山馆区）",
+          "latitude": 30.2538,
+          "longitude": 120.1386,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T03:15:00.000Z",
+          "endTime": "2026-12-14T04:40:00.000Z",
+          "metadata": {
+            "city": "杭州",
+            "closedWeekdays": [
+              1
+            ]
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-hangzhou-2d-messy-2",
+          "tripId": "recorded-hangzhou-2d-messy",
+          "notes": ""
+        }
+      ]
+    },
+    "progress": [
+      {
+        "stage": "reading",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "routing",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "solving",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "ai_refining",
+        "at": "2026-12-14T00:00:00.000Z",
+        "skipped": true
+      },
+      {
+        "stage": "verifying",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "done",
+        "at": "2026-12-14T00:00:00.000Z"
+      }
+    ],
+    "facts": {
+      "travelMinutes": {
+        "recorded-hangzhou-2d-messy-0": {
+          "recorded-hangzhou-2d-messy-1": 15,
+          "recorded-hangzhou-2d-messy-2": 22,
+          "recorded-hangzhou-2d-messy-3": 36,
+          "recorded-hangzhou-2d-messy-4": 17,
+          "recorded-hangzhou-2d-messy-5": 48
+        },
+        "recorded-hangzhou-2d-messy-1": {
+          "recorded-hangzhou-2d-messy-0": 15,
+          "recorded-hangzhou-2d-messy-2": 14,
+          "recorded-hangzhou-2d-messy-3": 30,
+          "recorded-hangzhou-2d-messy-4": 22,
+          "recorded-hangzhou-2d-messy-5": 42
+        },
+        "recorded-hangzhou-2d-messy-2": {
+          "recorded-hangzhou-2d-messy-0": 22,
+          "recorded-hangzhou-2d-messy-1": 14,
+          "recorded-hangzhou-2d-messy-3": 24,
+          "recorded-hangzhou-2d-messy-4": 27,
+          "recorded-hangzhou-2d-messy-5": 38
+        },
+        "recorded-hangzhou-2d-messy-3": {
+          "recorded-hangzhou-2d-messy-0": 36,
+          "recorded-hangzhou-2d-messy-1": 30,
+          "recorded-hangzhou-2d-messy-2": 24,
+          "recorded-hangzhou-2d-messy-4": 41,
+          "recorded-hangzhou-2d-messy-5": 25
+        },
+        "recorded-hangzhou-2d-messy-4": {
+          "recorded-hangzhou-2d-messy-0": 17,
+          "recorded-hangzhou-2d-messy-1": 22,
+          "recorded-hangzhou-2d-messy-2": 27,
+          "recorded-hangzhou-2d-messy-3": 41,
+          "recorded-hangzhou-2d-messy-5": 54
+        },
+        "recorded-hangzhou-2d-messy-5": {
+          "recorded-hangzhou-2d-messy-0": 48,
+          "recorded-hangzhou-2d-messy-1": 42,
+          "recorded-hangzhou-2d-messy-2": 38,
+          "recorded-hangzhou-2d-messy-3": 25,
+          "recorded-hangzhou-2d-messy-4": 54
+        },
+        "recorded-hangzhou-2d-messy-6": {
+          "recorded-hangzhou-2d-messy-7": 28,
+          "recorded-hangzhou-2d-messy-8": 43
+        },
+        "recorded-hangzhou-2d-messy-7": {
+          "recorded-hangzhou-2d-messy-6": 28,
+          "recorded-hangzhou-2d-messy-8": 58
+        },
+        "recorded-hangzhou-2d-messy-8": {
+          "recorded-hangzhou-2d-messy-6": 43,
+          "recorded-hangzhou-2d-messy-7": 58
+        }
+      }
+    }
+  },
+  "chengdu-1d-foodie": {
+    "localized": {
+      "zh-CN": {
+        "summary": {
+          "slug": "chengdu-1d-foodie",
+          "destination": "成都",
+          "title": "成都一日，从熊猫到夜宵",
+          "description": "熊猫基地、宽窄巷子、锦里、太古里连轴转。给午间留个空，晚上早点收工。",
+          "days": 1,
+          "nodeCount": 5
+        },
+        "reasons": [
+          "舒适度 0 → 90，预计节省通勤时间 20 分钟。"
+        ]
+      },
+      "zh-TW": {
+        "summary": {
+          "slug": "chengdu-1d-foodie",
+          "destination": "成都",
+          "title": "成都一日，從熊貓到宵夜",
+          "description": "熊貓基地、寬窄巷子、錦里、太古里連軸轉。留點時間休息，晚上早點回去。",
+          "days": 1,
+          "nodeCount": 5
+        },
+        "reasons": [
+          "舒適度 0 → 90，預計節省通勤時間 20 分鐘。"
+        ]
+      },
+      "en": {
+        "summary": {
+          "slug": "chengdu-1d-foodie",
+          "destination": "成都",
+          "title": "A food crawl in Chengdu",
+          "description": "From the panda base to four food stops, with no break and a very late finish.",
+          "days": 1,
+          "nodeCount": 5
+        },
+        "reasons": [
+          "Comfort score 0 → 90. Estimated travel time saved: 20 min."
+        ]
+      }
+    },
+    "trip": {
+      "userId": "recorded-guest",
+      "origin": "demo",
+      "title": "成都一日，从熊猫到夜宵",
+      "destination": "成都",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-14",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "chengdu-1d-foodie",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "createdAt": "2026-12-14T00:00:00.000Z",
+      "updatedAt": "2026-12-14T00:00:00.000Z",
+      "id": "recorded-chengdu-1d-foodie",
+      "revision": 1,
+      "timeZone": "Asia/Shanghai",
+      "status": "draft",
+      "coverImage": "",
+      "comfortScore": null,
+      "shareToken": null,
+      "shareExpiresAt": null
+    },
+    "beforeSnapshot": {
+      "tripId": "recorded-chengdu-1d-foodie",
+      "revision": 1,
+      "destination": "成都",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-14",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "chengdu-1d-foodie",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "nodes": [
+        {
+          "title": "成都大熊猫繁育研究基地",
+          "location": "成都大熊猫繁育研究基地",
+          "latitude": 30.7399,
+          "longitude": 104.1451,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T00:00:00.000Z",
+          "endTime": "2026-12-14T02:30:00.000Z",
+          "metadata": {
+            "city": "成都",
+            "closeTime": "17:00"
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-0",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "宽窄巷子",
+          "location": "宽窄巷子",
+          "latitude": 30.6637,
+          "longitude": 104.0543,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T02:35:00.000Z",
+          "endTime": "2026-12-14T03:55:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-1",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "锦里古街",
+          "location": "锦里古街",
+          "latitude": 30.646,
+          "longitude": 104.0493,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T04:00:00.000Z",
+          "endTime": "2026-12-14T05:10:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-2",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "成都太古里",
+          "location": "成都太古里",
+          "latitude": 30.6523,
+          "longitude": 104.0826,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T05:20:00.000Z",
+          "endTime": "2026-12-14T06:20:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-3",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "玉林路火锅",
+          "location": "玉林路火锅",
+          "latitude": 30.6268,
+          "longitude": 104.0565,
+          "type": "DINING",
+          "startTime": "2026-12-14T13:10:00.000Z",
+          "endTime": "2026-12-14T14:40:00.000Z",
+          "metadata": {
+            "city": "成都",
+            "openTime": "17:00"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-4",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        }
+      ]
+    },
+    "proof": {
+      "scoreBefore": 0,
+      "scoreAfter": 90,
+      "scoreDelta": 90,
+      "commuteMinutesBefore": 120,
+      "commuteMinutesAfter": 100,
+      "commuteMinutesSaved": 20,
+      "blockedCountBefore": 3,
+      "blockedCountAfter": 0,
+      "backtrackIndexBefore": 0.681,
+      "backtrackIndexAfter": 0.35,
+      "routingCoverageRatio": 1,
+      "weatherCoverage": "not_requested",
+      "engineSource": "solver"
+    },
+    "appliedOps": [
+      {
+        "type": "move",
+        "nodeId": "recorded-chengdu-1d-foodie-3",
+        "beforeNodeId": "recorded-chengdu-1d-foodie-1"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-chengdu-1d-foodie-4",
+        "startTime": "2026-12-14T09:00:00.000Z",
+        "endTime": "2026-12-14T10:30:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-chengdu-1d-foodie-2",
+        "startTime": "2026-12-14T06:43:00.000Z",
+        "endTime": "2026-12-14T07:53:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-chengdu-1d-foodie-1",
+        "startTime": "2026-12-14T04:55:00.000Z",
+        "endTime": "2026-12-14T06:15:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-chengdu-1d-foodie-3",
+        "startTime": "2026-12-14T03:21:00.000Z",
+        "endTime": "2026-12-14T04:21:00.000Z"
+      }
+    ],
+    "afterSnapshot": {
+      "tripId": "recorded-chengdu-1d-foodie",
+      "revision": 1,
+      "destination": "成都",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-14",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "chengdu-1d-foodie",
+        "preferredTransport": "public",
+        "travelerProfile": "friends",
+        "pace": "balanced"
+      },
+      "nodes": [
+        {
+          "title": "成都大熊猫繁育研究基地",
+          "location": "成都大熊猫繁育研究基地",
+          "latitude": 30.7399,
+          "longitude": 104.1451,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T00:00:00.000Z",
+          "endTime": "2026-12-14T02:30:00.000Z",
+          "metadata": {
+            "city": "成都",
+            "closeTime": "17:00"
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-0",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "成都太古里",
+          "location": "成都太古里",
+          "latitude": 30.6523,
+          "longitude": 104.0826,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T03:21:00.000Z",
+          "endTime": "2026-12-14T04:21:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-3",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "宽窄巷子",
+          "location": "宽窄巷子",
+          "latitude": 30.6637,
+          "longitude": 104.0543,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T04:55:00.000Z",
+          "endTime": "2026-12-14T06:15:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-1",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "锦里古街",
+          "location": "锦里古街",
+          "latitude": 30.646,
+          "longitude": 104.0493,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T06:43:00.000Z",
+          "endTime": "2026-12-14T07:53:00.000Z",
+          "metadata": {
+            "city": "成都"
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-2",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        },
+        {
+          "title": "玉林路火锅",
+          "location": "玉林路火锅",
+          "latitude": 30.6268,
+          "longitude": 104.0565,
+          "type": "DINING",
+          "startTime": "2026-12-14T09:00:00.000Z",
+          "endTime": "2026-12-14T10:30:00.000Z",
+          "metadata": {
+            "city": "成都",
+            "openTime": "17:00"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-chengdu-1d-foodie-4",
+          "tripId": "recorded-chengdu-1d-foodie",
+          "notes": ""
+        }
+      ]
+    },
+    "progress": [
+      {
+        "stage": "reading",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "routing",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "solving",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "ai_refining",
+        "at": "2026-12-14T00:00:00.000Z",
+        "skipped": true
+      },
+      {
+        "stage": "verifying",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "done",
+        "at": "2026-12-14T00:00:00.000Z"
+      }
+    ],
+    "facts": {
+      "travelMinutes": {
+        "recorded-chengdu-1d-foodie-0": {
+          "recorded-chengdu-1d-foodie-1": 49,
+          "recorded-chengdu-1d-foodie-2": 56,
+          "recorded-chengdu-1d-foodie-3": 41,
+          "recorded-chengdu-1d-foodie-4": 61
+        },
+        "recorded-chengdu-1d-foodie-1": {
+          "recorded-chengdu-1d-foodie-0": 49,
+          "recorded-chengdu-1d-foodie-2": 18,
+          "recorded-chengdu-1d-foodie-3": 24,
+          "recorded-chengdu-1d-foodie-4": 31
+        },
+        "recorded-chengdu-1d-foodie-2": {
+          "recorded-chengdu-1d-foodie-0": 56,
+          "recorded-chengdu-1d-foodie-1": 18,
+          "recorded-chengdu-1d-foodie-3": 25,
+          "recorded-chengdu-1d-foodie-4": 17
+        },
+        "recorded-chengdu-1d-foodie-3": {
+          "recorded-chengdu-1d-foodie-0": 41,
+          "recorded-chengdu-1d-foodie-1": 24,
+          "recorded-chengdu-1d-foodie-2": 25,
+          "recorded-chengdu-1d-foodie-4": 28
+        },
+        "recorded-chengdu-1d-foodie-4": {
+          "recorded-chengdu-1d-foodie-0": 61,
+          "recorded-chengdu-1d-foodie-1": 31,
+          "recorded-chengdu-1d-foodie-2": 17,
+          "recorded-chengdu-1d-foodie-3": 28
+        }
+      }
+    }
+  },
+  "beijing-2d-family": {
+    "localized": {
+      "zh-CN": {
+        "summary": {
+          "slug": "beijing-2d-family",
+          "destination": "北京",
+          "title": "北京两日，三代同行",
+          "description": "周一去故宫扑空，颐和园和天坛相距太远。让老人孩子少赶路。",
+          "days": 2,
+          "nodeCount": 7
+        },
+        "reasons": [
+          "舒适度 0 → 93，预计节省通勤时间 136 分钟。"
+        ]
+      },
+      "zh-TW": {
+        "summary": {
+          "slug": "beijing-2d-family",
+          "destination": "北京",
+          "title": "北京兩日，三代同行",
+          "description": "週一去故宮撲空，頤和園和天壇相距太遠。讓長輩和孩子少趕路。",
+          "days": 2,
+          "nodeCount": 7
+        },
+        "reasons": [
+          "舒適度 0 → 93，預計節省通勤時間 136 分鐘。"
+        ]
+      },
+      "en": {
+        "summary": {
+          "slug": "beijing-2d-family",
+          "destination": "北京",
+          "title": "Beijing with three generations",
+          "description": "A Monday palace closure and a cross-city dash between two parks leave little time for rest.",
+          "days": 2,
+          "nodeCount": 7
+        },
+        "reasons": [
+          "Comfort score 0 → 93. Estimated travel time saved: 136 min."
+        ]
+      }
+    },
+    "trip": {
+      "userId": "recorded-guest",
+      "origin": "demo",
+      "title": "北京两日，三代同行",
+      "destination": "北京",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "beijing-2d-family",
+        "preferredTransport": "public",
+        "travelerProfile": "family",
+        "pace": "relaxed"
+      },
+      "createdAt": "2026-12-14T00:00:00.000Z",
+      "updatedAt": "2026-12-14T00:00:00.000Z",
+      "id": "recorded-beijing-2d-family",
+      "revision": 1,
+      "timeZone": "Asia/Shanghai",
+      "status": "draft",
+      "coverImage": "",
+      "comfortScore": null,
+      "shareToken": null,
+      "shareExpiresAt": null
+    },
+    "beforeSnapshot": {
+      "tripId": "recorded-beijing-2d-family",
+      "revision": 1,
+      "destination": "北京",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "beijing-2d-family",
+        "preferredTransport": "public",
+        "travelerProfile": "family",
+        "pace": "relaxed"
+      },
+      "nodes": [
+        {
+          "title": "故宫博物院",
+          "location": "故宫博物院",
+          "latitude": 39.9163,
+          "longitude": 116.3972,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-13T23:30:00.000Z",
+          "endTime": "2026-12-14T02:30:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "closedWeekdays": [
+              1
+            ]
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-0",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "颐和园",
+          "location": "颐和园",
+          "latitude": 39.9999,
+          "longitude": 116.2755,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T02:40:00.000Z",
+          "endTime": "2026-12-14T05:40:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-1",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "天坛公园",
+          "location": "天坛公园",
+          "latitude": 39.8822,
+          "longitude": 116.4066,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T05:50:00.000Z",
+          "endTime": "2026-12-14T08:20:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-2",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "圆明园",
+          "location": "圆明园",
+          "latitude": 40.0088,
+          "longitude": 116.3017,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T08:30:00.000Z",
+          "endTime": "2026-12-14T10:00:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-3",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "北京动物园",
+          "location": "北京动物园",
+          "latitude": 39.9407,
+          "longitude": 116.3376,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T23:30:00.000Z",
+          "endTime": "2026-12-15T02:30:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-4",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "景山公园",
+          "location": "景山公园",
+          "latitude": 39.925,
+          "longitude": 116.3967,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T02:40:00.000Z",
+          "endTime": "2026-12-15T04:40:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 5,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-5",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "北京海洋馆",
+          "location": "北京海洋馆",
+          "latitude": 39.9472,
+          "longitude": 116.342,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T04:50:00.000Z",
+          "endTime": "2026-12-15T07:20:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 6,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-6",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        }
+      ]
+    },
+    "proof": {
+      "scoreBefore": 0,
+      "scoreAfter": 93,
+      "scoreDelta": 93,
+      "commuteMinutesBefore": 269,
+      "commuteMinutesAfter": 133,
+      "commuteMinutesSaved": 136,
+      "blockedCountBefore": 6,
+      "blockedCountAfter": 0,
+      "backtrackIndexBefore": 0.928,
+      "backtrackIndexAfter": 0.124,
+      "routingCoverageRatio": 1,
+      "weatherCoverage": "not_requested",
+      "engineSource": "solver"
+    },
+    "appliedOps": [
+      {
+        "type": "to_backup",
+        "nodeId": "recorded-beijing-2d-family-0"
+      },
+      {
+        "type": "move",
+        "nodeId": "recorded-beijing-2d-family-3",
+        "beforeNodeId": "recorded-beijing-2d-family-2"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-beijing-2d-family-2",
+        "startTime": "2026-12-14T09:28:00.000Z",
+        "endTime": "2026-12-14T11:58:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-beijing-2d-family-3",
+        "startTime": "2026-12-14T06:29:00.000Z",
+        "endTime": "2026-12-14T07:59:00.000Z"
+      },
+      {
+        "type": "move",
+        "nodeId": "recorded-beijing-2d-family-6",
+        "beforeNodeId": "recorded-beijing-2d-family-5"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-beijing-2d-family-5",
+        "startTime": "2026-12-15T08:15:00.000Z",
+        "endTime": "2026-12-15T10:15:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-beijing-2d-family-6",
+        "startTime": "2026-12-15T04:42:00.000Z",
+        "endTime": "2026-12-15T07:12:00.000Z"
+      },
+      {
+        "type": "retime",
+        "nodeId": "recorded-beijing-2d-family-4",
+        "startTime": "2026-12-15T01:00:00.000Z",
+        "endTime": "2026-12-15T04:00:00.000Z"
+      }
+    ],
+    "afterSnapshot": {
+      "tripId": "recorded-beijing-2d-family",
+      "revision": 1,
+      "destination": "北京",
+      "startDate": "2026-12-14",
+      "endDate": "2026-12-15",
+      "timeZone": "Asia/Shanghai",
+      "metadata": {
+        "planningSource": "demo",
+        "demoSlug": "beijing-2d-family",
+        "preferredTransport": "public",
+        "travelerProfile": "family",
+        "pace": "relaxed"
+      },
+      "nodes": [
+        {
+          "title": "颐和园",
+          "location": "颐和园",
+          "latitude": 39.9999,
+          "longitude": 116.2755,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T02:40:00.000Z",
+          "endTime": "2026-12-14T05:40:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 1,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-1",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "圆明园",
+          "location": "圆明园",
+          "latitude": 40.0088,
+          "longitude": 116.3017,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T06:29:00.000Z",
+          "endTime": "2026-12-14T07:59:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 2,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-3",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "天坛公园",
+          "location": "天坛公园",
+          "latitude": 39.8822,
+          "longitude": 116.4066,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-14T09:28:00.000Z",
+          "endTime": "2026-12-14T11:58:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "outdoor": true
+          },
+          "sortOrder": 3,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-2",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "北京动物园",
+          "location": "北京动物园",
+          "latitude": 39.9407,
+          "longitude": 116.3376,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T01:00:00.000Z",
+          "endTime": "2026-12-15T04:00:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 4,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-4",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "北京海洋馆",
+          "location": "北京海洋馆",
+          "latitude": 39.9472,
+          "longitude": 116.342,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T04:42:00.000Z",
+          "endTime": "2026-12-15T07:12:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 5,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-6",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        },
+        {
+          "title": "景山公园",
+          "location": "景山公园",
+          "latitude": 39.925,
+          "longitude": 116.3967,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-15T08:15:00.000Z",
+          "endTime": "2026-12-15T10:15:00.000Z",
+          "metadata": {
+            "city": "北京"
+          },
+          "sortOrder": 6,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-5",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        }
+      ],
+      "backupNodes": [
+        {
+          "title": "故宫博物院",
+          "location": "故宫博物院",
+          "latitude": 39.9163,
+          "longitude": 116.3972,
+          "type": "ATTRACTION",
+          "startTime": "2026-12-13T23:30:00.000Z",
+          "endTime": "2026-12-14T02:30:00.000Z",
+          "metadata": {
+            "city": "北京",
+            "closedWeekdays": [
+              1
+            ]
+          },
+          "sortOrder": 0,
+          "createdAt": "2026-12-14T00:00:00.000Z",
+          "updatedAt": "2026-12-14T00:00:00.000Z",
+          "id": "recorded-beijing-2d-family-0",
+          "tripId": "recorded-beijing-2d-family",
+          "notes": ""
+        }
+      ]
+    },
+    "progress": [
+      {
+        "stage": "reading",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "routing",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "solving",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "ai_refining",
+        "at": "2026-12-14T00:00:00.000Z",
+        "skipped": true
+      },
+      {
+        "stage": "verifying",
+        "at": "2026-12-14T00:00:00.000Z"
+      },
+      {
+        "stage": "done",
+        "at": "2026-12-14T00:00:00.000Z"
+      }
+    ],
+    "facts": {
+      "travelMinutes": {
+        "recorded-beijing-2d-family-0": {
+          "recorded-beijing-2d-family-1": 56,
+          "recorded-beijing-2d-family-2": 30,
+          "recorded-beijing-2d-family-3": 50
+        },
+        "recorded-beijing-2d-family-1": {
+          "recorded-beijing-2d-family-0": 56,
+          "recorded-beijing-2d-family-2": 76,
+          "recorded-beijing-2d-family-3": 19
+        },
+        "recorded-beijing-2d-family-2": {
+          "recorded-beijing-2d-family-0": 30,
+          "recorded-beijing-2d-family-1": 76,
+          "recorded-beijing-2d-family-3": 69
+        },
+        "recorded-beijing-2d-family-3": {
+          "recorded-beijing-2d-family-0": 50,
+          "recorded-beijing-2d-family-1": 19,
+          "recorded-beijing-2d-family-2": 69
+        },
+        "recorded-beijing-2d-family-4": {
+          "recorded-beijing-2d-family-5": 35,
+          "recorded-beijing-2d-family-6": 12
+        },
+        "recorded-beijing-2d-family-5": {
+          "recorded-beijing-2d-family-4": 35,
+          "recorded-beijing-2d-family-6": 33
+        },
+        "recorded-beijing-2d-family-6": {
+          "recorded-beijing-2d-family-4": 12,
+          "recorded-beijing-2d-family-5": 33
+        }
+      }
+    }
+  }
+}

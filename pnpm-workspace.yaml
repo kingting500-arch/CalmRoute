@@ -1,2 +1,3 @@
 packages:
+  # Includes shared, server, web and the optional mini-program client.
   - 'packages/*'
