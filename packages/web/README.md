@@ -2,30 +2,13 @@
 
 在仓库根目录执行 `pnpm install`、`pnpm build:shared`，再启动 `pnpm dev:web`。开发和预览均将 `/api` 转发到本机 3000 端口并保留 Host。API 可单独用 `pnpm dev:server` 启动。首页的三套录制预览无需后端支持。
 
-`pnpm build:web` 生成 `packages/web/dist`，`pnpm preview:web` 预览产物。执行 `pnpm qa:web` 会启动短时预览服务，先检查安装提示、录制示例和离线深链，再运行 `e2e/smoke.mjs`。后者使用构建后的 PWA、同源模拟 API 和测试用 `/u.js`，覆盖 1440×900 与 390×844 下的简中、繁中、英文完整旅程。截图写到仓库的 `artifacts/batch-b-screenshots/`。Windows 默认使用本机 Chrome，其他平台默认使用 Playwright 的 Chromium，可以通过 `PLAYWRIGHT_CHANNEL` 选择现有浏览器。
+`pnpm build:web` 生成 `packages/web/dist`，`pnpm preview:web` 预览产物。执行 `pnpm qa:web` 会启动短时预览服务，先检查安装提示、录制示例和离线深链，再运行 `e2e/smoke.mjs`。后者使用构建后的 PWA 和同源模拟 API，覆盖 1440×900 与 390×844 下的简中、繁中、英文完整旅程。截图写到仓库的 `artifacts/batch-b-screenshots/`。Windows 默认使用本机 Chrome，其他平台默认使用 Playwright 的 Chromium，可以通过 `PLAYWRIGHT_CHANNEL` 选择现有浏览器。
 
-## 同源入口
+## 线上入口和统计脚本
 
-线上根目录应由 HTTPS 提供。仅开发和预览中间件在本地返回空统计脚本，正式 HTML 直接引用 `/u.js`。脚本由宿主提供，不能让 SPA 回退把 HTML 返回给脚本请求。若主机提供真实脚本文件，可在 Caddy 站点内使用以下路由。将 `CALMROUTE_ANALYTICS_ROOT` 指向包含真实 `u.js` 的目录。若已有统计服务的同源代理，保留其专用处理器即可。
+线上由 [Caddy](../../deploy/edge/Caddyfile) 提供 HTTPS、同源 API 和 SPA 回退。页面在 `</body>` 前加载 Merry Shipmas 的 `https://app.merryshipmas.com/u.js`，项目标识为 `calmroute`。Service Worker 不缓存该脚本。
 
-```caddyfile
-handle /u.js {
-    root * {$CALMROUTE_ANALYTICS_ROOT}
-    file_server
-}
-handle /api/* {
-    reverse_proxy 127.0.0.1:3000 {
-        flush_interval -1
-    }
-}
-handle {
-    root * {$CALMROUTE_WEB_ROOT}
-    try_files {path} /index.html
-    file_server
-}
-```
-
-发布前应在真实域名检查根路径与脚本均返回 200，核对脚本 MIME、实际执行和活动后台记录。页面不能证明公网统计已经生效。本地测验不会发送访客数据。
+`pnpm qa:web` 通过 Playwright 拦截该地址，用本地 JavaScript 响应检查脚本标签和执行次数，离线重载也不会访问统计服务。手动开发和预览时会加载官方脚本。发布时需在真实域名核对脚本响应、执行情况和活动后台记录。
 
 ## 示例与离线
 

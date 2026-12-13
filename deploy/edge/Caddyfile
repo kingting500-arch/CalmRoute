@@ -1,0 +1,62 @@
+{
+	# Proxy errors can include the same request metadata as access logs.
+	log default {
+		format filter {
+			wrap json
+			request>uri delete
+			request>headers delete
+			resp_headers delete
+		}
+	}
+}
+
+{$CALMROUTE_SITE_ADDRESS:calmroute.charliewang.hk} {
+	root * /srv/www
+
+	# Drop the raw URI (including query) and headers such as Referer and
+	# Location. Never log tokens from /api/share/*, /api/shares/* or /s/*.
+	log {
+		output stdout
+		format filter {
+			wrap json
+			request>uri delete
+			request>headers delete
+			resp_headers delete
+		}
+	}
+	log_append /api/share/* route /api/share/:token
+	log_append /api/shares/* route /api/shares/:token
+	log_append /s/* route /s/:token
+
+	header {
+		-Server
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://app.merryshipmas.com; connect-src 'self' https://app.merryshipmas.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://app.merryshipmas.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Strict-Transport-Security "max-age=31536000"
+	}
+
+	@api path /api /api/*
+	handle @api {
+		# Caddy sets X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host
+		# from the incoming connection, ignoring untrusted forwarded headers.
+		reverse_proxy api:3000 {
+			flush_interval -1
+			header_down -X-Powered-By
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		@revalidate path / /sw.js /manifest.webmanifest /index.html
+		# Evaluate cache headers after the SPA rewrite, including deep links.
+		route {
+			try_files {path} /index.html
+			header @revalidate Cache-Control "no-cache"
+			header /assets/* Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+	}
+}

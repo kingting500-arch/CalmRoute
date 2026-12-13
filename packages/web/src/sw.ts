@@ -14,7 +14,7 @@ self.addEventListener('message', event => {
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-  denylist: [/^\/api(?:\/|$)/, /^\/u\.js(?:\?|$)/],
+  denylist: [/^\/api(?:\/|$)/],
 }));
 
 // Only public, locale-keyed summaries are safe in a URL-only cache. Private
@@ -22,9 +22,3 @@ registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), {
 registerRoute(({ sameOrigin, url }) => sameOrigin && url.pathname === '/api/demos'
   && ['zh-CN', 'zh-TW', 'en'].includes(url.searchParams.get('locale') ?? ''),
   new NetworkFirst({ cacheName: 'calmroute-demos-v1', networkTimeoutSeconds: 3 }));
-
-// A disconnected PWA still loads its shell. Never cache or replay analytics.
-registerRoute(({ sameOrigin, url }) => sameOrigin && url.pathname === '/u.js',
-  ({ request }) => fetch(request).catch(() => new Response('', {
-    headers: { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' },
-  })));

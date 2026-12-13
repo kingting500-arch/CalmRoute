@@ -3,16 +3,14 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 import { checkUI } from './scripts/check-ui.mjs';
+import { openWithTrackerStub } from './scripts/tracker.mjs';
 
 assert.ok(existsSync('dist/sw.js'), 'Run pnpm build:web before qa:web');
-assert.ok(!existsSync('dist/u.js'), 'Production script must be supplied by the host');
+assert.ok(!existsSync('dist/u.js'), 'Merry Shipmas tracker must stay external');
 const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
 const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'chrome' : undefined);
 try {
-  const local = await fetch(origin + '/u.js');
-  assert.equal(local.status, 200);
-  assert.match(local.headers.get('content-type'), /javascript/);
   const browser = await chromium.launch({ channel });
   try {
     await checkUI(browser, origin);
@@ -25,10 +23,11 @@ try {
     await page.route('**/api/status', route => route.fulfill({ json: {
       configured: false, lastHour: { count: 0, successRate: null, avgLatencyMs: null },
     } }));
-    await page.goto(origin + '/status');
+    await openWithTrackerStub(page, origin + '/status');
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await context.setOffline(true);
     await page.goto(origin + '/trips/recorded-hangzhou-2d-messy/today');
+    assert.equal(await page.evaluate(() => window.analyticsTest), 1);
     await page.locator('.notice').waitFor();
     await page.locator('time').first().waitFor();
     const times = await page.locator('time').allTextContents();

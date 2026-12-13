@@ -40,6 +40,7 @@ project.private.config.json
 # Deployment runtime material
 deploy/.env
 deploy/.env.candidate
+deploy/.env.calmroute
 deploy/.env.production
 deploy/secrets/*
 !deploy/secrets/README.md

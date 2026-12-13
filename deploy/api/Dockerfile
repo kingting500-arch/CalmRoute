@@ -16,7 +16,6 @@ RUN apt-get update \
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/package.json
 COPY packages/server/package.json packages/server/package.json
-COPY packages/client/package.json packages/client/package.json
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
     pnpm install --frozen-lockfile --filter @huaixu/server...
 
@@ -25,12 +24,22 @@ COPY packages/server packages/server
 COPY deploy/api/run-with-secrets.mjs /usr/local/bin/run-with-secrets.mjs
 COPY deploy/api/run-migration-with-secrets.mjs /usr/local/bin/run-migration-with-secrets.mjs
 
-RUN pnpm build:shared \
+RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
+    pnpm build:shared \
     && pnpm --filter @huaixu/server prisma:generate \
     && pnpm build:server \
-    && pnpm --filter @huaixu/server deploy --prod --legacy /opt/server \
+    && PRISMA_SKIP_POSTINSTALL_GENERATE=true pnpm --filter @huaixu/server deploy --prod --legacy /opt/server \
     && test -f /opt/server/dist/main.js \
     && rm -rf /opt/server/src /opt/server/test /opt/server/prisma
+
+# deploy creates a fresh pnpm store. Resolve each @prisma/client symlink
+# separately so peer-dependency suffixes need not match across the two stores.
+RUN src="$(realpath packages/server/node_modules/@prisma/client)/../../.prisma/client" \
+    && dest="$(realpath /opt/server/node_modules/@prisma/client)/../../.prisma/client" \
+    && mkdir -p "$dest" \
+    && cp -a "$src/." "$dest/" \
+    && cd /opt/server \
+    && node -e "require('@huaixu/shared'); const { PrismaClient } = require('@prisma/client'); new PrismaClient(); require(process.argv[1])" "$dest"/libquery_engine-*.so.node
 
 FROM build AS migrator
 RUN groupadd --system --gid 10001 app \

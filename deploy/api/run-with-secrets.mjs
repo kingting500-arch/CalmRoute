@@ -97,12 +97,13 @@ function cpaCredential() {
 try {
   const dbPassword = readSecret('POSTGRES_PASSWORD_FILE', { minLength: 16 });
   const jwtSecret = readSecret('JWT_SECRET_FILE', { minLength: 32 });
-  const wxSecret = readSecret('WX_SECRET_FILE', { minLength: 8 });
+  const wxAppId = optionalEnv('WX_APPID');
+  const wxSecret = readSecret('WX_SECRET_FILE', { minLength: 8, optional: true });
   const mapKey = readSecret('TENCENT_MAP_KEY_FILE', { minLength: 8, optional: true });
-  const cpaKey = cpaCredential();
-  const wxAppId = requireEnv('WX_APPID');
+  const aiKey = readSecret('AI_API_KEY_FILE', { minLength: 8, optional: true });
+  const cpaKey = aiKey ? undefined : cpaCredential();
   const qweather = qweatherConfig();
-  if (!/^wx[a-f0-9]{16}$/.test(wxAppId)) {
+  if (wxAppId && !/^wx[a-f0-9]{16}$/.test(wxAppId)) {
     throw new Error('WX_APPID must be a real WeChat mini-program AppID');
   }
 
@@ -114,10 +115,14 @@ try {
     database: requireEnv('POSTGRES_DB'),
   });
   process.env.JWT_SECRET = jwtSecret;
-  process.env.WX_APPID = wxAppId;
-  process.env.WX_SECRET = wxSecret;
+  if (wxAppId) process.env.WX_APPID = wxAppId;
+  else delete process.env.WX_APPID;
+  if (wxSecret) process.env.WX_SECRET = wxSecret;
+  else delete process.env.WX_SECRET;
   if (mapKey) process.env.TENCENT_MAP_KEY = mapKey;
+  if (aiKey || cpaKey) process.env.AI_API_KEY = aiKey || cpaKey;
   if (cpaKey) process.env.CPA_API_KEY = cpaKey;
+  process.env.AI_BASE_URL = optionalEnv('AI_BASE_URL') || optionalEnv('CPA_BASE_URL') || 'https://api.openai.com/v1';
   for (const name of [
     'QWEATHER_API_HOST',
     'QWEATHER_PROJECT_ID',

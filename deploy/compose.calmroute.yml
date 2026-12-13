@@ -1,0 +1,166 @@
+# Standalone stack for production-host. Paths are relative to deploy/.
+name: ${COMPOSE_PROJECT_NAME:-calmroute}
+
+x-service: &service
+  init: true
+  read_only: true
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-db-identity: &db-identity
+  POSTGRES_USER: ${POSTGRES_USER:-calmroute}
+  POSTGRES_DB: ${POSTGRES_DB:-calmroute}
+  POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+
+x-db-client: &db-client
+  <<: *db-identity
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+
+services:
+  db:
+    <<: *service
+    image: postgres:16-alpine
+    mem_limit: 384m
+    user: "70:70"
+    group_add: ["${SECRET_GID:-20000}"]
+    environment:
+      <<: *db-identity
+      PGDATA: /var/lib/postgresql/data/pgdata
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256 --data-checksums
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40"]
+    secrets: [postgres_password]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=1777
+      - /var/run/postgresql:uid=70,gid=70,mode=0775
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  migrator:
+    <<: *service
+    image: calmroute-migrator:${APP_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: deploy/api/Dockerfile
+      target: migrator
+    mem_limit: 384m
+    restart: "no"
+    group_add: ["${SECRET_GID:-20000}"]
+    environment: *db-client
+    secrets: [postgres_password]
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+    networks: [backend]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *service
+    image: calmroute-api:${APP_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: deploy/api/Dockerfile
+      target: runtime
+    mem_limit: 512m
+    group_add: ["${SECRET_GID:-20000}"]
+    environment:
+      <<: *db-client
+      NODE_ENV: production
+      PORT: "3000"
+      APP_VERSION: ${APP_VERSION:-local}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://calmroute.charliewang.hk}
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      AI_API_KEY_FILE: /run/secrets/ai_api_key
+      CPA_API_KEY_FILE: /run/secrets/cpa_api_key
+      CPA_CREDENTIAL_FORMAT: ${CPA_CREDENTIAL_FORMAT:-plain}
+      AI_BASE_URL: ${AI_BASE_URL:-https://api.openai.com/v1}
+      AI_MODEL_PRIMARY: ${AI_MODEL_PRIMARY:-gpt-6-luna}
+      AI_MODEL_LIGHT: ${AI_MODEL_LIGHT:-gpt-5.6-luna}
+      AI_DAILY_CALL_BUDGET: "${AI_DAILY_CALL_BUDGET:-1500}"
+      # One API process also consumes the planning queue on this 2-core host.
+      PLANNING_WORKER: "true"
+      PLANNING_WORKER_CONCURRENCY: "${PLANNING_WORKER_CONCURRENCY:-2}"
+      TENCENT_MAP_KEY_FILE: /run/secrets/tencent_map_key
+      QWEATHER_API_HOST: "${QWEATHER_API_HOST:-}"
+      QWEATHER_PROJECT_ID: "${QWEATHER_PROJECT_ID:-}"
+      QWEATHER_KEY_ID: "${QWEATHER_KEY_ID:-}"
+      QWEATHER_PRIVATE_KEY_FILE: /run/secrets/qweather_private_key
+    secrets:
+      - postgres_password
+      - jwt_secret
+      - ai_api_key
+      - cpa_api_key
+      - tencent_map_key
+      - qweather_private_key
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+    networks: [frontend, backend]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrator:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
+  edge:
+    <<: *service
+    image: calmroute-edge:${APP_VERSION:-local}
+    build:
+      context: ..
+      dockerfile: deploy/edge/Dockerfile.calmroute
+    mem_limit: 128m
+    cap_add: [NET_BIND_SERVICE]
+    environment:
+      CALMROUTE_SITE_ADDRESS: "${CALMROUTE_SITE_ADDRESS:-calmroute.charliewang.hk}"
+    ports:
+      - "${EDGE_BIND_ADDRESS:-0.0.0.0}:${EDGE_HTTP_PORT:-80}:80"
+      - "${EDGE_BIND_ADDRESS:-0.0.0.0}:${EDGE_HTTPS_PORT:-443}:443"
+      - "${EDGE_BIND_ADDRESS:-0.0.0.0}:${EDGE_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [frontend]
+    depends_on:
+      api:
+        condition: service_healthy
+
+networks:
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  postgres-data: {}
+  caddy-data: {}
+  caddy-config: {}
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:-./secrets/postgres_password}
+  jwt_secret:
+    file: ${JWT_SECRET_FILE:-./secrets/jwt_secret}
+  ai_api_key:
+    file: ${AI_API_KEY_FILE:-./api/empty-optional-secret}
+  cpa_api_key:
+    file: ${CPA_API_KEY_FILE:-./api/empty-optional-secret}
+  tencent_map_key:
+    file: ${TENCENT_MAP_KEY_FILE:-./api/empty-optional-secret}
+  qweather_private_key:
+    file: ${QWEATHER_PRIVATE_KEY_FILE:-./api/empty-optional-secret}

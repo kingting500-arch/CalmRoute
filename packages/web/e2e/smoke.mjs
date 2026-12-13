@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import { openWithTrackerStub } from '../scripts/tracker.mjs';
 import { createApi, date, prompts, source } from './api.mjs';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
@@ -17,7 +18,7 @@ const languages = {
   en: ['en-GB', 'EN', 'Make room for the trip.'],
 };
 assert.ok(existsSync(join(web, 'dist/sw.js')), 'Run pnpm build first');
-assert.ok(!existsSync(join(web, 'dist/u.js')), 'The deployment host owns /u.js');
+assert.ok(!existsSync(join(web, 'dist/u.js')), 'Merry Shipmas tracker must stay external');
 await mkdir(artifacts, { recursive: true });
 
 let api;
@@ -28,10 +29,6 @@ const server = await preview({
     configurePreviewServer({ middlewares }) {
       middlewares.use((req, res, next) => {
         const url = new URL(req.url, 'http://127.0.0.1');
-        if (url.pathname === '/u.js') {
-          res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' });
-          return res.end('window.analyticsTest = (window.analyticsTest || 0) + 1;');
-        }
         if (url.pathname.startsWith('/api/')) return api.serve(req, res, url);
         next();
       });
@@ -82,13 +79,8 @@ async function exercise(browser, width, height, locale) {
   }
 
   try {
-    const script = page.waitForResponse(origin + '/u.js');
-    await page.goto(origin);
+    await openWithTrackerStub(page, origin);
     await title(locale); // Fresh context, no saved language.
-    assert.equal((await script).status(), 200);
-    assert.match((await script).headers()['content-type'], /^application\/javascript/);
-    assert.equal(await find('script[defer][src="/u.js"]').count(), 1);
-    assert.equal(await page.evaluate(() => window.analyticsTest), 1);
     for (const tag of [...Object.keys(languages).filter(tag => tag !== locale), locale]) {
       await page.getByRole('button', { name: languages[tag][1], exact: true }).click();
       await title(tag);
@@ -267,6 +259,7 @@ async function exercise(browser, width, height, locale) {
     assert.equal(await nextTime(), beforeDelay + 30 * 60000);
     await check('ontrip', mobile);
     await page.reload();
+    assert.equal(await page.evaluate(() => window.analyticsTest), 1);
     await visible('.ontrip-pending');
     assert.equal(await nextTime(), beforeDelay + 30 * 60000);
     await contains(find('.ontrip [data-node-id="plan-2"]'), '17:10');

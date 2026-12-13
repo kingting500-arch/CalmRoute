@@ -2,6 +2,8 @@
 .github
 .claude
 .worktrees
+.pnpm-store
+artifacts
 node_modules
 **/node_modules
 **/dist
@@ -11,6 +13,8 @@ node_modules
 **/prisma/dev.db*
 .env
 .env.*
+**/.env
+**/.env.*
 !.env.example
 deploy/.env*
 deploy/secrets

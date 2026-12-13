@@ -64,6 +64,7 @@ jobs:
       - name: Rebuild server twice and smoke dist/main
         run: pnpm qa:server-repro
       - name: Enforce mini-program package budgets
+        if: hashFiles('packages/client/package.json') != ''
         run: pnpm qa:client-budget
       - name: Ensure the frozen install changed no lock data
         run: git diff --exit-code -- pnpm-lock.yaml
@@ -77,6 +78,8 @@ jobs:
         run: docker compose --env-file deploy/.env.candidate.example -f docker-compose.yml config --quiet
       - name: Validate production Compose model
         run: docker compose --env-file deploy/.env.production.example -f docker-compose.yml -f deploy/compose.production.yml config --quiet
+      - name: Validate standalone CalmRoute Compose model
+        run: docker compose -f deploy/compose.calmroute.yml --env-file deploy/.env.calmroute.example config --quiet
       - name: Build API runtime and migrator
         run: |
           docker build --file deploy/api/Dockerfile --target runtime --tag huaixu-api:ci .
@@ -85,6 +88,8 @@ jobs:
         run: |
           docker build --file deploy/edge/Dockerfile --target candidate --tag huaixu-edge:candidate-ci .
           docker build --file deploy/edge/Dockerfile --target production --tag huaixu-edge:production-ci .
+      - name: Build CalmRoute PWA and validate Caddy
+        run: docker build --file deploy/edge/Dockerfile.calmroute --tag calmroute-edge:ci .
       - name: Validate candidate and production Nginx configs
         run: |
           secret_dir="$(mktemp -d)"

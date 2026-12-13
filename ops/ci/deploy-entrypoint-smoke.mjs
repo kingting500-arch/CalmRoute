@@ -12,6 +12,8 @@ const scratch = mkdtempSync(join(tmpdir(), 'huaixu-entrypoint-'));
 function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const name of [
+    'NODE_ENV',
+    'CORS_ORIGINS',
     'DATABASE_URL',
     'POSTGRES_HOST',
     'POSTGRES_PORT',
@@ -25,8 +27,15 @@ function cleanEnv(extra = {}) {
     'WX_SECRET_FILE',
     'TENCENT_MAP_KEY',
     'TENCENT_MAP_KEY_FILE',
+    'AI_API_KEY',
+    'AI_API_KEY_FILE',
+    'AI_BASE_URL',
+    'AI_MODEL_PRIMARY',
+    'AI_MODEL_LIGHT',
+    'AI_DAILY_CALL_BUDGET',
     'CPA_API_KEY',
     'CPA_API_KEY_FILE',
+    'CPA_BASE_URL',
     'CPA_CREDENTIAL_FORMAT',
     'QWEATHER_API_HOST',
     'QWEATHER_PROJECT_ID',
@@ -112,13 +121,53 @@ try {
     "if (!process.env.DATABASE_URL?.startsWith('postgresql://huaixu:')) process.exit(41); if (process.env.WX_APPID || process.env.QWEATHER_API_HOST) process.exit(42);",
   ));
 
-  const apiEnv = cleanEnv({
+  const webEnv = {
     ...dbEnv,
     JWT_SECRET_FILE: jwtSecretFile,
+    NODE_ENV: 'production',
+    CORS_ORIGINS: 'https://calmroute.charliewang.hk',
+  };
+  expectSuccess('Web API without WeChat or provider credentials', runEntrypoint(
+    apiEntrypoint,
+    webEnv,
+    `const env = process.env;
+    if (!env.DATABASE_URL || !env.JWT_SECRET || env.WX_APPID || env.WX_SECRET || env.AI_API_KEY) process.exit(51);
+    if (env.AI_BASE_URL !== 'https://api.openai.com/v1') process.exit(52);
+    if (env.NODE_ENV !== 'production' || env.CORS_ORIGINS !== 'https://calmroute.charliewang.hk') process.exit(53);`,
+  ));
+  expectFailure('invalid non-empty WeChat AppID', runEntrypoint(
+    apiEntrypoint,
+    { ...webEnv, WX_APPID: 'invalid' },
+    'process.exit(0)',
+  ), /WX_APPID must be/);
+
+  const empty = join(root, 'deploy', 'api', 'empty-optional-secret');
+  expectSuccess('AI file takes precedence and optional empty WeChat secrets are ignored', runEntrypoint(
+    apiEntrypoint,
+    {
+      ...webEnv,
+      WX_APPID: '  ',
+      WX_SECRET_FILE: empty,
+      AI_API_KEY_FILE: secret('ai-key', 'qa-ai-key\n'),
+      CPA_API_KEY_FILE: join(scratch, 'unused'),
+      AI_BASE_URL: 'https://gateway.example.com/v1',
+      AI_MODEL_PRIMARY: 'primary-model',
+      AI_MODEL_LIGHT: 'light-model',
+      AI_DAILY_CALL_BUDGET: '37',
+      TENCENT_MAP_KEY_FILE: secret('tencent-map-key', 'qa-map-key'),
+    },
+    `const env = process.env;
+    if (env.WX_APPID || env.WX_SECRET || env.AI_API_KEY !== 'qa-ai-key' || env.TENCENT_MAP_KEY !== 'qa-map-key') process.exit(54);
+    if (env.AI_BASE_URL !== 'https://gateway.example.com/v1' || env.AI_MODEL_PRIMARY !== 'primary-model'
+      || env.AI_MODEL_LIGHT !== 'light-model' || env.AI_DAILY_CALL_BUDGET !== '37') process.exit(55);`,
+  ));
+
+  const apiEnv = {
+    ...webEnv,
     WX_APPID: ['wx', '01234567', '89abcdef'].join(''),
     WX_SECRET_FILE: wxSecretFile,
-    QWEATHER_PRIVATE_KEY_FILE: join(root, 'deploy', 'api', 'empty-optional-secret'),
-  });
+    QWEATHER_PRIVATE_KEY_FILE: empty,
+  };
   expectSuccess('API without QWeather', runEntrypoint(
     apiEntrypoint,
     apiEnv,
@@ -128,8 +177,9 @@ try {
   const cpaFile = secret('cpa-config.yaml', 'api-keys:\n  - "qa-fixture-api-key"\n');
   expectSuccess('reuse existing CPA config read-only', runEntrypoint(
     apiEntrypoint,
-    { ...apiEnv, CPA_API_KEY_FILE: cpaFile, CPA_CREDENTIAL_FORMAT: 'cliproxy-yaml' },
-    "if (process.env.CPA_API_KEY !== 'qa-fixture-api-key') process.exit(47)",
+    { ...apiEnv, AI_API_KEY_FILE: empty, CPA_API_KEY_FILE: cpaFile, CPA_CREDENTIAL_FORMAT: 'cliproxy-yaml', CPA_BASE_URL: 'https://legacy.example.com' },
+    `const env = process.env;
+    if (env.CPA_API_KEY !== 'qa-fixture-api-key' || env.AI_API_KEY !== env.CPA_API_KEY || env.AI_BASE_URL !== env.CPA_BASE_URL) process.exit(47);`,
   ));
   const invalidCpa = secret('invalid-cpa.yaml', 'api-keys: ["qa-must-not-be-logged"');
   const invalidResult = runEntrypoint(apiEntrypoint, { ...apiEnv, CPA_API_KEY_FILE: invalidCpa, CPA_CREDENTIAL_FORMAT: 'cliproxy-yaml' }, 'process.exit(0)');

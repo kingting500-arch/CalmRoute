@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { openWithTrackerStub } from './tracker.mjs';
 
 const recordings = JSON.parse(await readFile(new URL('../src/lib/demo-recordings.json', import.meta.url)));
 const hangzhou = recordings['hangzhou-2d-messy'];
@@ -16,9 +17,6 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       let unavailable = false;
       page.on('pageerror', error => errors.push(String(error)));
       page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
-      await page.route('**/u.js', route => route.fulfill({
-        contentType: 'application/javascript', body: 'window.analyticsTest = true',
-      }));
       await page.route('**/api/**', route => {
         const request = route.request();
         const path = new URL(request.url()).pathname;
@@ -52,10 +50,8 @@ export async function checkUI(browser, origin, capture = async () => {}) {
         errors.push('Unexpected API call ' + path);
         return route.fulfill({ json: {} });
       });
-      await page.goto(origin);
+      await openWithTrackerStub(page, origin);
       await page.locator('html[lang="zh-TW"] h1').waitFor();
-      assert.equal(await page.locator('script[defer][src="/u.js"]').count(), 1);
-      assert.equal(await page.evaluate(() => window.analyticsTest), true);
       for (const [tag, label] of [['zh-CN', '简'], ['zh-TW', '繁'], ['en', 'EN']]) {
         await page.getByRole('button', { name: label, exact: true }).click();
         await page.locator('html[lang="' + tag + '"] h1').waitFor();
