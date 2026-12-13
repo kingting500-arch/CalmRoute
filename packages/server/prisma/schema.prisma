@@ -1,0 +1,183 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String   @id @default(cuid())
+  openId    String   @unique
+  unionId   String?  @unique
+  nickname  String   @default("")
+  avatarUrl String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  trips     Trip[]
+  planningSessions PlanningSession[]
+  planningJobs PlanningJob[]
+}
+
+model Trip {
+  id                  String                @id @default(cuid())
+  title               String
+  destination         String                @default("")
+  startDate           DateTime              @db.Date
+  endDate             DateTime              @db.Date
+  timeZone            String                @default("Asia/Shanghai")
+  revision            Int                   @default(1)
+  coverImage          String                @default("")
+  metadata            Json                  @default("{}")
+  shareToken          String?               @unique
+  shareExpiresAt      DateTime?             @db.Timestamptz(3)
+  comfortScore        Float?
+  status              String                @default("draft")
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
+  userId              String
+  user                User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  nodes               TripNode[]
+  insightSnapshots    TripInsightSnapshot[]
+  insightApplications InsightApplication[]
+  changes             TripChange[]
+
+  @@index([userId])
+  @@index([shareToken])
+  @@index([shareExpiresAt])
+}
+
+model TripNode {
+  id        String   @id @default(cuid())
+  type      String
+  title     String
+  location  String   @default("")
+  latitude  Float?
+  longitude Float?
+  startTime DateTime @db.Timestamptz(3)
+  endTime   DateTime @db.Timestamptz(3)
+  sortOrder Int      @default(0)
+  notes     String   @default("")
+  metadata  Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tripId    String
+  trip      Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@index([tripId, startTime, sortOrder])
+}
+
+model TripInsightSnapshot {
+  id            String    @id @default(cuid())
+  tripId        String
+  tripRevision  Int
+  inputHash     String
+  engineVersion String
+  status        String    @default("complete")
+  core          Json
+  enrichments   Json      @default("{}")
+  result        Json
+  expiresAt     DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  trip          Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, tripRevision, inputHash, engineVersion])
+  @@index([tripId, updatedAt])
+}
+
+model ProviderCache {
+  id          String   @id @default(cuid())
+  provider    String
+  requestType String
+  cacheKey    String   @unique
+  payload     Json
+  attribution Json?
+  expiresAt   DateTime @db.Timestamptz(3)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([provider, requestType, expiresAt])
+}
+
+model InsightApplication {
+  id               String   @id @default(cuid())
+  tripId           String
+  snapshotId       String
+  idempotencyKey   String
+  recommendationId String
+  sourceRevision   Int
+  result           Json
+  createdAt        DateTime @default(now())
+  trip             Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, idempotencyKey])
+  @@index([tripId, createdAt])
+}
+
+model PlanningSession {
+  id            String   @id @default(cuid())
+  userId        String
+  creationKey   String
+  creationHash  String
+  version       Int      @default(1)
+  profile       Json
+  answers       Json     @default("[]")
+  draft         Json?
+  draftVersion  Int      @default(0)
+  acceptedAt    DateTime? @db.Timestamptz(3)
+  adoptedTripId String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobs          PlanningJob[]
+
+  @@index([userId, updatedAt])
+  @@unique([userId, creationKey])
+}
+
+model PlanningJob {
+  id             String   @id @default(cuid())
+  userId         String
+  sessionId      String
+  kind           String
+  idempotencyKey String
+  inputHash      String
+  inputVersion   Int
+  input          Json
+  status         String   @default("queued")
+  stage          String   @default("waiting")
+  deadline       DateTime @db.Timestamptz(3)
+  leaseUntil     DateTime? @db.Timestamptz(3)
+  fence          Int      @default(0)
+  attempts       Int      @default(0)
+  model          String?
+  usage          Json?
+  errorCode      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session        PlanningSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, idempotencyKey])
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+  @@index([sessionId, inputVersion])
+}
+
+model TripChange {
+  id             String   @id @default(cuid())
+  tripId         String
+  idempotencyKey String
+  sourceRevision Int
+  resultRevision Int?
+  changes        Json
+  before         Json
+  undoneAt       DateTime? @db.Timestamptz(3)
+  createdAt      DateTime @default(now())
+  trip           Trip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, idempotencyKey])
+  @@index([tripId, createdAt])
+}

@@ -1,0 +1,10 @@
+{
+  "mode": "real WeChat simulator, isolated PostgreSQL response fixtures",
+  "checks": [
+    "anonymous share displays title and timeline",
+    "legacy detail token entry renders directly without redirect",
+    "expired link leaves loading and explains expiry",
+    "network error retry returns to valid share"
+  ],
+  "passed": true
+}

@@ -1,0 +1,10 @@
+{
+  "mode": "actual Taro events in WeChat simulator; responses from isolated PostgreSQL; mocked wx login/storage; not production or real user authentication",
+  "checks": [
+    "home start, mock login, date question",
+    "two answers reach ready, no invented dates",
+    "generation and polling render full draft",
+    "undated adoption returns home without creating a fake dated trip"
+  ],
+  "passed": true
+}

@@ -1,0 +1,11 @@
+{
+  "mode": "real local Nest HTTP, PostgreSQL and synthetic JWT; no real WeChat login or live external providers",
+  "checks": [
+    "real Nest bootstrap and PostgreSQL readiness",
+    "anonymous private access rejected; signed fixture user can read home",
+    "public share without JWT; private trip contract and public field trimming",
+    "DTO rejects unexpected fields",
+    "feedback persists through HTTP and stale draft returns 409"
+  ],
+  "passed": true
+}

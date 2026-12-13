@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Huaixu local backup restoration check
+
+[Timer]
+OnCalendar=Sun *-*-* 04:15:00 Asia/Shanghai
+Persistent=true
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,9 @@
+{
+  "mode": "WeChat simulator, isolated service responses and fake wx login, no production data",
+  "checks": [
+    "private detail direct link renders real trip and insights contracts",
+    "real WeChat 2D canvas renders and exports poster",
+    "existing node direct edit entry renders"
+  ],
+  "passed": true
+}

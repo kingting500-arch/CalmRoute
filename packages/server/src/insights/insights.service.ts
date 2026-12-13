@@ -1,0 +1,759 @@
+import { randomUUID } from 'crypto';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  RequestTimeoutException,
+} from '@nestjs/common';
+import { InsightApplication, Prisma, TripInsightSnapshot } from '@prisma/client';
+import {
+  compareTripNodes,
+  InsightCoverageItem,
+  InsightEnrichments,
+  mergeInsightEnrichments,
+  NodeType,
+  PlaceFact,
+  ProviderAttribution,
+  RouteFact,
+  TripInsight,
+  TripRecommendation,
+  TripSnapshot,
+  WeatherDailyFact,
+} from '@huaixu/shared';
+import { AnalysisService, INSIGHT_ENGINE_VERSION } from '../analysis/analysis.service';
+import { assertNodeWindow, parseRfc3339 } from '../common/date-contract';
+import { PrismaService } from '../prisma/prisma.service';
+import { ApplyRecommendationDto } from './insights.dto';
+import { QWEATHER_ATTRIBUTION, QWeatherProvider } from './providers/qweather.provider';
+import { TENCENT_MAP_ATTRIBUTION, TencentMapProvider } from './providers/tencent-map.provider';
+import { PlaceRequest, ProviderResult, RouteProviderResult, RouteRequest, WeatherRequest } from './providers/types';
+
+const REFRESH_MERGE_MS = 5 * 60 * 1_000;
+const REFRESH_BUDGET_MS = 7_000;
+const PROVIDER_BUDGET_MS = 5_000;
+const DATABASE_RESERVE_MS = 1_500;
+const MAX_WEATHER_LOCATIONS = 3;
+const MULTI_LOCATION_DISTANCE_METERS = 80_000;
+type MapProviderResult = Awaited<ReturnType<TencentMapProvider['getRoutes']>>;
+type PlaceProviderResult = Awaited<ReturnType<TencentMapProvider['getPlaces']>>;
+type WeatherProviderResult = Awaited<ReturnType<QWeatherProvider['getForecast']>>;
+
+interface SnapshotResolution {
+  record: TripInsightSnapshot;
+  snapshot: TripSnapshot;
+  core: TripInsight;
+  result: TripInsight;
+}
+
+interface ApplyResult {
+  applicationId: string;
+  recommendationId: string;
+  tripRevision: number;
+  appliedAt: string;
+}
+
+interface WeatherPlanItem {
+  request: WeatherRequest;
+  dates: Set<string>;
+}
+
+interface WeatherPlan {
+  items: WeatherPlanItem[];
+  skippedCodes: string[];
+}
+
+function parseInsight(value: Prisma.JsonValue): TripInsight | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as unknown as Partial<TripInsight>;
+  return candidate.schemaVersion === 1 && typeof candidate.tripId === 'string' && Array.isArray(candidate.recommendations)
+    ? candidate as TripInsight
+    : null;
+}
+
+function parseObject(value: Prisma.JsonValue): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function stringParam(recommendation: TripRecommendation, key: string): string {
+  const value = recommendation.action?.params?.[key];
+  if (typeof value !== 'string' || !value) throw new BadRequestException(`Recommendation is missing ${key}`);
+  return value;
+}
+
+function numberParam(recommendation: TripRecommendation, key: string): number {
+  const value = recommendation.action?.params?.[key];
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new BadRequestException(`Recommendation is missing ${key}`);
+  return value;
+}
+
+function stringListParam(recommendation: TripRecommendation, key: string): string[] {
+  const value = stringParam(recommendation, key);
+  const items = value.split(',').map(item => item.trim()).filter(Boolean);
+  if (items.length < 2 || new Set(items).size !== items.length) {
+    throw new BadRequestException(`Recommendation has invalid ${key}`);
+  }
+  return items;
+}
+
+function providerFallback<T>(
+  attribution: ProviderAttribution,
+  status: 'timeout' | 'unavailable',
+  errorCode: string,
+): ProviderResult<T> {
+  return {
+    facts: [],
+    coverage: { status, checkedAt: new Date().toISOString(), attribution, errorCode },
+    attribution,
+  };
+}
+
+function mapProviderFallback(
+  status: 'timeout' | 'unavailable',
+  errorCode: string,
+): RouteProviderResult {
+  return {
+    ...providerFallback<RouteFact>(TENCENT_MAP_ATTRIBUTION, status, errorCode),
+    places: [],
+    optimizations: [],
+  };
+}
+
+function localDate(value: string, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(value));
+    const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? '';
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return value.slice(0, 10);
+  }
+}
+
+function coordinateDistanceMeters(
+  a: { latitude: number; longitude: number },
+  b: { latitude: number; longitude: number },
+): number {
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const dLatitude = radians(b.latitude - a.latitude);
+  const dLongitude = radians(b.longitude - a.longitude);
+  const value = Math.sin(dLatitude / 2) ** 2
+    + Math.cos(radians(a.latitude)) * Math.cos(radians(b.latitude)) * Math.sin(dLongitude / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+function mergeMapProviderResults(
+  routes: RouteProviderResult,
+  places: ProviderResult<PlaceFact>,
+): RouteProviderResult {
+  const placeMap = new Map<string, PlaceFact>();
+  [...places.facts, ...(routes.places ?? [])].forEach(place => placeMap.set(place.nodeId, place));
+  const statuses = [places.coverage.status, routes.coverage.status]
+    .filter(status => status !== 'not_requested');
+  const hasFacts = routes.facts.length > 0 || placeMap.size > 0;
+  let status: InsightCoverageItem['status'];
+  if (statuses.length === 0) status = 'not_requested';
+  else if (statuses.every(item => item === 'complete' || item === 'cached')) {
+    status = statuses.every(item => item === 'cached') ? 'cached' : 'complete';
+  } else if (statuses.includes('not_configured') && !hasFacts) status = 'not_configured';
+  else if (statuses.includes('timeout') && !hasFacts) status = 'timeout';
+  else if (statuses.includes('unavailable') && !hasFacts) status = 'unavailable';
+  else status = 'partial';
+  const errorCodes = [places.coverage.errorCode, routes.coverage.errorCode].filter(Boolean);
+  return {
+    facts: routes.facts,
+    places: [...placeMap.values()],
+    optimizations: routes.optimizations ?? [],
+    coverage: {
+      status,
+      checkedAt: new Date().toISOString(),
+      attribution: TENCENT_MAP_ATTRIBUTION,
+      errorCode: errorCodes.length ? [...new Set(errorCodes)].join(',') : undefined,
+    },
+    attribution: TENCENT_MAP_ATTRIBUTION,
+  };
+}
+
+@Injectable()
+export class InsightsService {
+  private readonly refreshInFlight = new Map<string, Promise<TripInsight>>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly analysis: AnalysisService,
+    private readonly maps: TencentMapProvider,
+    private readonly weather: QWeatherProvider,
+  ) {}
+
+  async getInsights(tripId: string, userId: string): Promise<TripInsight> {
+    return (await this.resolveSnapshot(tripId, userId)).result;
+  }
+
+  async refresh(tripId: string, userId: string): Promise<TripInsight> {
+    const startedAt = Date.now();
+    const resolution = await this.resolveSnapshotWithinBudget(tripId, userId, startedAt);
+    const enrichmentRecord = parseObject(resolution.record.enrichments);
+    const refreshedAt = typeof enrichmentRecord.refreshedAt === 'string' ? Date.parse(enrichmentRecord.refreshedAt) : 0;
+    if (Number.isFinite(refreshedAt) && Date.now() - refreshedAt < REFRESH_MERGE_MS) return resolution.result;
+
+    const key = `${tripId}:${resolution.snapshot.revision}:${resolution.record.inputHash}`;
+    const running = this.refreshInFlight.get(key);
+    if (running) return running;
+    const controller = new AbortController();
+    const work = this.performRefresh(resolution, startedAt, controller);
+    const task = this.capRefreshAtSevenSeconds(work, resolution, startedAt, controller)
+      .finally(() => this.refreshInFlight.delete(key));
+    this.refreshInFlight.set(key, task);
+    return task;
+  }
+
+  private async resolveSnapshotWithinBudget(
+    tripId: string,
+    userId: string,
+    startedAt: number,
+  ): Promise<SnapshotResolution> {
+    const remaining = REFRESH_BUDGET_MS - (Date.now() - startedAt);
+    if (remaining <= 0) throw new RequestTimeoutException({ code: 'REFRESH_BUDGET_EXCEEDED' });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(new RequestTimeoutException({ code: 'REFRESH_BUDGET_EXCEEDED' })),
+          remaining,
+        );
+      });
+      return await Promise.race([this.resolveSnapshot(tripId, userId), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async capRefreshAtSevenSeconds(
+    work: Promise<TripInsight>,
+    resolution: SnapshotResolution,
+    startedAt: number,
+    controller: AbortController,
+  ): Promise<TripInsight> {
+    const remaining = Math.max(0, REFRESH_BUDGET_MS - (Date.now() - startedAt));
+    if (remaining === 0) {
+      controller.abort(new Error('refresh_budget_exceeded'));
+      return this.refreshBudgetFallback(resolution);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<TripInsight>(resolve => {
+        timer = setTimeout(() => {
+          controller.abort(new Error('refresh_budget_exceeded'));
+          resolve(this.refreshBudgetFallback(resolution));
+        }, remaining);
+      });
+      return await Promise.race([work, timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private refreshBudgetFallback(resolution: SnapshotResolution): TripInsight {
+    const refreshedAt = new Date().toISOString();
+    return mergeInsightEnrichments(resolution.core, resolution.snapshot, {
+      routes: [],
+      places: [],
+      routeOptimizations: [],
+      weather: [],
+      coverage: {
+        map: mapProviderFallback('timeout', 'REFRESH_BUDGET_EXCEEDED').coverage,
+        weather: providerFallback(QWEATHER_ATTRIBUTION, 'timeout', 'REFRESH_BUDGET_EXCEEDED').coverage,
+      },
+      refreshedAt,
+    });
+  }
+
+  async apply(
+    tripId: string,
+    snapshotId: string,
+    recommendationId: string,
+    userId: string,
+    dto: ApplyRecommendationDto,
+  ) {
+    const existing = await this.prisma.insightApplication.findUnique({
+      where: { tripId_idempotencyKey: { tripId, idempotencyKey: dto.idempotencyKey } },
+    });
+    if (existing) return this.idempotentResponse(existing, tripId, userId);
+
+    let applied: ApplyResult;
+    try {
+      applied = await this.prisma.$transaction(async tx => {
+        const repeated = await tx.insightApplication.findUnique({
+          where: { tripId_idempotencyKey: { tripId, idempotencyKey: dto.idempotencyKey } },
+        });
+        if (repeated) return repeated.result as unknown as ApplyResult;
+
+        const trip = await tx.trip.findUnique({ where: { id: tripId } });
+        if (!trip) throw new NotFoundException('Trip not found');
+        if (trip.userId !== userId) throw new ForbiddenException();
+        if (trip.revision !== dto.expectedTripRevision) {
+          throw new ConflictException({
+            code: 'TRIP_REVISION_CONFLICT',
+            message: 'Trip changed after this recommendation was generated',
+            currentRevision: trip.revision,
+          });
+        }
+
+        const snapshotRecord = await tx.tripInsightSnapshot.findFirst({ where: { id: snapshotId, tripId } });
+        const insight = snapshotRecord ? parseInsight(snapshotRecord.result) : null;
+        if (!snapshotRecord || !insight) throw new NotFoundException('Insight snapshot not found');
+        if (snapshotRecord.tripRevision !== dto.expectedTripRevision) {
+          throw new ConflictException({ code: 'SNAPSHOT_STALE', message: 'Insight snapshot is stale' });
+        }
+        const recommendation = insight.recommendations.find(item => item.id === recommendationId);
+        if (!recommendation) throw new NotFoundException('Recommendation not found');
+        const bumped = await tx.trip.updateMany({
+          where: { id: tripId, userId, revision: dto.expectedTripRevision },
+          data: { revision: { increment: 1 } },
+        });
+        if (bumped.count !== 1) throw new ConflictException({ code: 'TRIP_REVISION_CONFLICT', message: 'Trip changed while applying recommendation' });
+        await this.applyOperation(tx, tripId, recommendation);
+
+        const result: ApplyResult = {
+          applicationId: randomUUID(),
+          recommendationId,
+          tripRevision: dto.expectedTripRevision + 1,
+          appliedAt: new Date().toISOString(),
+        };
+        await tx.insightApplication.create({
+          data: {
+            id: result.applicationId,
+            tripId,
+            snapshotId,
+            idempotencyKey: dto.idempotencyKey,
+            recommendationId,
+            sourceRevision: dto.expectedTripRevision,
+            result: result as unknown as Prisma.InputJsonValue,
+          },
+        });
+        return result;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const repeated = await this.prisma.insightApplication.findUnique({
+          where: { tripId_idempotencyKey: { tripId, idempotencyKey: dto.idempotencyKey } },
+        });
+        if (repeated) return this.idempotentResponse(repeated, tripId, userId);
+      }
+      throw error;
+    }
+
+    await this.analysis.recomputeAndPersist(tripId);
+    return { ...applied, idempotent: false, insight: await this.getInsights(tripId, userId) };
+  }
+
+  private async resolveSnapshot(tripId: string, userId: string): Promise<SnapshotResolution> {
+    const trip = await this.analysis.loadOwnedTrip(tripId, userId);
+    const snapshot = this.analysis.toSnapshot(trip);
+    const inputHash = this.analysis.hashSnapshot(snapshot);
+    const unique = {
+      tripId,
+      tripRevision: snapshot.revision,
+      inputHash,
+      engineVersion: INSIGHT_ENGINE_VERSION,
+    };
+    let record = await this.prisma.tripInsightSnapshot.findUnique({
+      where: { tripId_tripRevision_inputHash_engineVersion: unique },
+    });
+    if (record) {
+      const core = parseInsight(record.core);
+      const result = parseInsight(record.result);
+      if (core && result) {
+        const currentResult = record.expiresAt && record.expiresAt.getTime() <= Date.now() ? core : result;
+        return { record, snapshot, core, result: currentResult };
+      }
+    }
+
+    const id = randomUUID();
+    const core = this.analysis.buildCore(snapshot, { snapshotId: id, inputHash, generatedAt: new Date().toISOString() });
+    try {
+      record = await this.prisma.tripInsightSnapshot.create({
+        data: {
+          id,
+          ...unique,
+          status: core.status,
+          core: core as unknown as Prisma.InputJsonValue,
+          result: core as unknown as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+      record = await this.prisma.tripInsightSnapshot.findUnique({
+        where: { tripId_tripRevision_inputHash_engineVersion: unique },
+      });
+      if (!record) throw error;
+      const winnerCore = parseInsight(record.core);
+      const winnerResult = parseInsight(record.result);
+      if (winnerCore && winnerResult) return { record, snapshot, core: winnerCore, result: winnerResult };
+    }
+    return { record, snapshot, core, result: core };
+  }
+
+  private placeRequests(snapshot: TripSnapshot): PlaceRequest[] {
+    return snapshot.nodes
+      .filter(node => (node.latitude == null || node.longitude == null) && Boolean(node.location.trim()))
+      .slice(0, 20)
+      .map(node => ({
+        nodeId: node.id,
+        endpoint: { location: node.location, title: node.title },
+        region: snapshot.destination,
+      }));
+  }
+
+  private weatherPlan(snapshot: TripSnapshot, places: PlaceFact[]): WeatherPlan {
+    const placeByNode = new Map(places.map(place => [place.nodeId, place]));
+    const nodesByDay = new Map<string, TripSnapshot['nodes']>();
+    [...snapshot.nodes].sort(compareTripNodes).forEach(node => {
+      const day = localDate(node.startTime, snapshot.timeZone);
+      const nodes = nodesByDay.get(day) ?? [];
+      nodes.push(node);
+      nodesByDay.set(day, nodes);
+    });
+
+    const selectedByDay = new Map<string, { latitude: number; longitude: number }>();
+    const skippedCodes: string[] = [];
+    for (const [day, nodes] of nodesByDay) {
+      const coordinates: Array<{ latitude: number; longitude: number }> = [];
+      let unresolvedLocation = false;
+      for (const node of nodes) {
+        if (node.latitude != null && node.longitude != null) {
+          coordinates.push({ latitude: node.latitude, longitude: node.longitude });
+          continue;
+        }
+        const place = placeByNode.get(node.id);
+        if (place) coordinates.push({ latitude: place.latitude, longitude: place.longitude });
+        else if (node.location.trim()) unresolvedLocation = true;
+      }
+      if (coordinates.length === 0 || unresolvedLocation) {
+        skippedCodes.push(`WEATHER_LOCATION_UNRESOLVED:${day}`);
+        continue;
+      }
+      const anchor = coordinates[0];
+      if (coordinates.some(point => coordinateDistanceMeters(anchor, point) > MULTI_LOCATION_DISTANCE_METERS)) {
+        // The result model is date-based. Applying one city's weather to every
+        // node on a cross-region day would be misleading, so omit that day.
+        skippedCodes.push(`MULTI_LOCATION_DAY_OMITTED:${day}`);
+        continue;
+      }
+      selectedByDay.set(day, anchor);
+    }
+
+    const grouped = new Map<string, { coordinate: { latitude: number; longitude: number }; dates: Set<string> }>();
+    [...selectedByDay.entries()].sort(([a], [b]) => a.localeCompare(b)).forEach(([date, coordinate]) => {
+      const key = `${coordinate.latitude.toFixed(2)},${coordinate.longitude.toFixed(2)}`;
+      const group = grouped.get(key) ?? { coordinate, dates: new Set<string>() };
+      group.dates.add(date);
+      grouped.set(key, group);
+    });
+    const selectedGroups = [...grouped.values()].slice(0, MAX_WEATHER_LOCATIONS);
+    if (grouped.size > MAX_WEATHER_LOCATIONS) skippedCodes.push('WEATHER_LOCATION_GROUP_LIMIT');
+    return {
+      items: selectedGroups.map(group => {
+        const dates = [...group.dates].sort();
+        return {
+          request: {
+            latitude: group.coordinate.latitude,
+            longitude: group.coordinate.longitude,
+            startDate: dates[0],
+            endDate: dates[dates.length - 1],
+          },
+          dates: group.dates,
+        };
+      }),
+      skippedCodes,
+    };
+  }
+
+  private async fetchWeatherPlan(plan: WeatherPlan, signal: AbortSignal): Promise<ProviderResult<WeatherDailyFact>> {
+    if (plan.items.length === 0) {
+      return {
+        facts: [],
+        coverage: {
+          status: plan.skippedCodes.length ? 'partial' : 'not_requested',
+          checkedAt: new Date().toISOString(),
+          attribution: QWEATHER_ATTRIBUTION,
+          errorCode: plan.skippedCodes.join(',') || 'NO_SCHEDULED_LOCATIONS',
+        },
+        attribution: QWEATHER_ATTRIBUTION,
+      };
+    }
+    const results = await Promise.all(plan.items.map(item => this.weather.getForecast(item.request, signal)));
+    const factsByDate = new Map<string, WeatherDailyFact>();
+    results.forEach((result, index) => {
+      result.facts
+        .filter(fact => plan.items[index].dates.has(fact.date))
+        .forEach(fact => factsByDate.set(fact.date, fact));
+    });
+    const statuses = results.map(result => result.coverage.status);
+    const hasFacts = factsByDate.size > 0;
+    let status: InsightCoverageItem['status'];
+    if (plan.skippedCodes.length > 0) status = 'partial';
+    else if (statuses.every(item => item === 'complete' || item === 'cached')) {
+      status = statuses.every(item => item === 'cached') ? 'cached' : 'complete';
+    } else if (statuses.every(item => item === 'not_configured')) status = 'not_configured';
+    else if (!hasFacts && statuses.every(item => item === 'timeout')) status = 'timeout';
+    else if (!hasFacts && statuses.every(item => item === 'unavailable')) status = 'unavailable';
+    else status = 'partial';
+    const errorCodes = [
+      ...plan.skippedCodes,
+      ...results.map(result => result.coverage.errorCode).filter((value): value is string => Boolean(value)),
+    ];
+    return {
+      facts: [...factsByDate.values()].sort((a, b) => a.date.localeCompare(b.date)),
+      coverage: {
+        status,
+        checkedAt: new Date().toISOString(),
+        attribution: QWEATHER_ATTRIBUTION,
+        errorCode: errorCodes.length ? [...new Set(errorCodes)].join(',') : undefined,
+      },
+      attribution: QWEATHER_ATTRIBUTION,
+    };
+  }
+
+  private async performRefresh(
+    resolution: SnapshotResolution,
+    refreshStartedAt: number,
+    controller: AbortController,
+  ): Promise<TripInsight> {
+    const nodes = [...resolution.snapshot.nodes].sort(compareTripNodes);
+    const preferredTransport = resolution.snapshot.metadata?.preferredTransport;
+    const matrixMode = preferredTransport === 'drive' ? 'driving' as const : 'walking' as const;
+    const routeRequests: RouteRequest[] = [];
+    let optimizationSegment = 0;
+    for (let index = 0; index < nodes.length - 1 && routeRequests.length < 20; index += 1) {
+      const from = nodes[index];
+      const to = nodes[index + 1];
+      const fromDay = localDate(from.startTime, resolution.snapshot.timeZone);
+      const toDay = localDate(to.startTime, resolution.snapshot.timeZone);
+      const fromHasPlace = (from.latitude != null && from.longitude != null) || Boolean(from.location.trim());
+      const toHasPlace = (to.latitude != null && to.longitude != null) || Boolean(to.location.trim());
+      if (from.type === NodeType.TRANSPORT
+        || to.type === NodeType.TRANSPORT
+        || fromDay !== toDay
+        || !fromHasPlace
+        || !toHasPlace) {
+        optimizationSegment += 1;
+        continue;
+      }
+      routeRequests.push({
+        fromNodeId: from.id, toNodeId: to.id,
+        from: {
+          latitude: from.latitude,
+          longitude: from.longitude,
+          location: from.location,
+          title: from.title,
+        },
+        to: {
+          latitude: to.latitude,
+          longitude: to.longitude,
+          location: to.location,
+          title: to.title,
+        },
+        optimizationGroup: `${fromDay}:${optimizationSegment}`,
+        fromSequenceIndex: index,
+        toSequenceIndex: index + 1,
+        region: resolution.snapshot.destination,
+        mode: matrixMode,
+        transportPreference: preferredTransport,
+      });
+    }
+    const refreshedAt = new Date().toISOString();
+    let providerAbortBudget: ReturnType<typeof setTimeout> | undefined;
+    let providerHardBudget: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let mapResult: MapProviderResult | undefined;
+      let weatherResult: WeatherProviderResult | undefined;
+      const placeWork: Promise<PlaceProviderResult> = this.maps
+        .getPlaces(this.placeRequests(resolution.snapshot), controller.signal)
+        .catch(() => providerFallback<PlaceFact>(TENCENT_MAP_ATTRIBUTION, 'unavailable', 'GEOCODE_PROVIDER_FAILED'));
+      const mapWork = placeWork
+        .then(async placeResult => {
+          const routeResult = await this.maps.getRoutes(routeRequests, controller.signal);
+          mapResult = mergeMapProviderResults(routeResult, placeResult);
+        })
+        .catch(() => { mapResult = mapProviderFallback('unavailable', 'ROUTE_PROVIDER_FAILED'); });
+      // Weather waits for this refresh's geocoding stage, so text-only places
+      // receive a forecast without persisting third-party coordinates to nodes.
+      const weatherWork = placeWork
+        .then(placeResult => this.fetchWeatherPlan(
+          this.weatherPlan(resolution.snapshot, placeResult.facts),
+          controller.signal,
+        ))
+        .then(result => { weatherResult = result; })
+        .catch(() => { weatherResult = providerFallback(QWEATHER_ATTRIBUTION, 'unavailable', 'WEATHER_PROVIDER_FAILED'); });
+      const providerWork = Promise.all([mapWork, weatherWork]);
+
+      // External providers receive a materially smaller budget than the endpoint;
+      // the remaining time is reserved for revision checks and snapshot persistence.
+      const providerBudget = Math.max(0, Math.min(
+        PROVIDER_BUDGET_MS,
+        REFRESH_BUDGET_MS - DATABASE_RESERVE_MS - (Date.now() - refreshStartedAt),
+      ));
+      providerAbortBudget = setTimeout(() => {
+        controller.abort(new Error('refresh_budget_exceeded'));
+      }, providerBudget);
+      const providerDeadline = new Promise<void>(resolve => {
+        providerHardBudget = setTimeout(resolve, providerBudget);
+      });
+      await Promise.race([providerWork.then(() => undefined), providerDeadline]);
+      const resolvedMap = mapResult
+        ?? mapProviderFallback('timeout', 'REFRESH_BUDGET_EXCEEDED');
+      const resolvedWeather = weatherResult
+        ?? providerFallback(QWEATHER_ATTRIBUTION, 'timeout', 'REFRESH_BUDGET_EXCEEDED');
+      const current = await this.prisma.trip.findUnique({ where: { id: resolution.snapshot.tripId }, select: { revision: true } });
+      if (!current) throw new NotFoundException('Trip not found');
+      if (current.revision !== resolution.snapshot.revision) {
+        throw new ConflictException({ code: 'TRIP_CHANGED_DURING_REFRESH', message: 'Trip changed while external facts were refreshing' });
+      }
+      const enrichments: InsightEnrichments = {
+        routes: resolvedMap.facts,
+        places: resolvedMap.places,
+        routeOptimizations: resolvedMap.optimizations,
+        weather: resolvedWeather.facts,
+        coverage: { map: resolvedMap.coverage, weather: resolvedWeather.coverage },
+        refreshedAt,
+      };
+      const merged = mergeInsightEnrichments(resolution.core, resolution.snapshot, enrichments);
+      await this.prisma.tripInsightSnapshot.update({
+        where: { id: resolution.record.id },
+        data: {
+          status: merged.status,
+          enrichments: enrichments as unknown as Prisma.InputJsonValue,
+          result: merged as unknown as Prisma.InputJsonValue,
+          expiresAt: new Date(Date.now() + 60 * 60 * 1_000),
+        },
+      });
+      return merged;
+    } finally {
+      if (providerAbortBudget) clearTimeout(providerAbortBudget);
+      if (providerHardBudget) clearTimeout(providerHardBudget);
+    }
+  }
+
+  private async applyOperation(tx: Prisma.TransactionClient, tripId: string, recommendation: TripRecommendation): Promise<void> {
+    const operation = recommendation.action?.operation;
+    if (!operation) throw new BadRequestException('This recommendation must be completed in the editor');
+    const assertMutable = (node: { metadata: Prisma.JsonValue }) => {
+      const metadata = (node.metadata || {}) as Record<string, unknown>;
+      if (metadata.locked || ['done', 'skipped'].includes(String(metadata.executionStatus))) {
+        throw new ConflictException('固定、已完成或已跳过的安排不会自动改动，请手动编辑');
+      }
+    };
+
+    if (operation === 'shift_node') {
+      const nodeId = stringParam(recommendation, 'nodeId');
+      const shiftMinutes = Math.max(1, Math.round(numberParam(recommendation, 'shiftMinutes')));
+      const node = await tx.tripNode.findFirst({ where: { id: nodeId, tripId } });
+      if (!node) throw new NotFoundException('Recommendation target node not found');
+      assertMutable(node);
+      await tx.tripNode.update({
+        where: { id: node.id },
+        data: {
+          startTime: new Date(node.startTime.getTime() + shiftMinutes * 60_000),
+          endTime: new Date(node.endTime.getTime() + shiftMinutes * 60_000),
+        },
+      });
+      return;
+    }
+
+    if (operation === 'set_node_window') {
+      const nodeId = stringParam(recommendation, 'nodeId');
+      const startTime = parseRfc3339(stringParam(recommendation, 'startTime'), 'startTime');
+      const endTime = parseRfc3339(stringParam(recommendation, 'endTime'), 'endTime');
+      assertNodeWindow(startTime, endTime);
+      const node = await tx.tripNode.findFirst({ where: { id: nodeId, tripId } });
+      if (!node) throw new NotFoundException('Recommendation target node not found');
+      assertMutable(node);
+      const updated = await tx.tripNode.updateMany({ where: { id: nodeId, tripId }, data: { startTime, endTime } });
+      if (updated.count !== 1) throw new NotFoundException('Recommendation target node not found');
+      return;
+    }
+
+    if (operation === 'reorder_nodes') {
+      const currentNodeIds = stringListParam(recommendation, 'currentNodeIds');
+      const orderedNodeIds = stringListParam(recommendation, 'orderedNodeIds');
+      if (currentNodeIds.length !== orderedNodeIds.length
+        || currentNodeIds.some(nodeId => !orderedNodeIds.includes(nodeId))) {
+        throw new BadRequestException('Recommendation node order is inconsistent');
+      }
+      const nodes = await tx.tripNode.findMany({
+        where: { tripId, id: { in: currentNodeIds } },
+      });
+      if (nodes.length !== currentNodeIds.length) {
+        throw new NotFoundException('Recommendation target node not found');
+      }
+      nodes.forEach(assertMutable);
+      const byId = new Map(nodes.map(node => [node.id, node]));
+      const current = currentNodeIds.map(nodeId => byId.get(nodeId)!);
+      const gaps = current.slice(1).map((node, index) => node.startTime.getTime() - current[index].endTime.getTime());
+      let nextStart = current[0].startTime.getTime();
+      for (let index = 0; index < orderedNodeIds.length; index += 1) {
+        const node = byId.get(orderedNodeIds[index])!;
+        const duration = node.endTime.getTime() - node.startTime.getTime();
+        const startTime = new Date(nextStart);
+        const endTime = new Date(nextStart + duration);
+        await tx.tripNode.update({
+          where: { id: node.id },
+          data: { startTime, endTime, sortOrder: current[index].sortOrder },
+        });
+        nextStart = endTime.getTime() + (gaps[index] ?? 0);
+      }
+      return;
+    }
+
+    if (operation !== 'insert_commute_and_shift') {
+      throw new BadRequestException('Recommendation operation is not supported');
+    }
+
+    const fromNodeId = stringParam(recommendation, 'fromNodeId');
+    const toNodeId = stringParam(recommendation, 'toNodeId');
+    const durationMinutes = Math.max(1, Math.round(numberParam(recommendation, 'durationMinutes')));
+    const [from, to] = await Promise.all([
+      tx.tripNode.findFirst({ where: { id: fromNodeId, tripId } }),
+      tx.tripNode.findFirst({ where: { id: toNodeId, tripId } }),
+    ]);
+    if (!from || !to) throw new NotFoundException('Recommendation target node not found');
+    const commuteEnd = new Date(from.endTime.getTime() + durationMinutes * 60_000);
+    if (to.startTime < commuteEnd) {
+      assertMutable(to);
+      const nodeDuration = to.endTime.getTime() - to.startTime.getTime();
+      await tx.tripNode.update({ where: { id: to.id }, data: { startTime: commuteEnd, endTime: new Date(commuteEnd.getTime() + nodeDuration) } });
+    }
+    await tx.tripNode.create({
+      data: {
+        tripId,
+        type: NodeType.TRANSPORT,
+        title: `路上：${from.title} → ${to.title}`,
+        location: [from.location, to.location].filter(Boolean).join(' → '),
+        startTime: from.endTime,
+        endTime: commuteEnd,
+        sortOrder: from.sortOrder + 1,
+        notes: '',
+        metadata: { source: 'insight_recommendation', recommendationId: recommendation.id },
+      },
+    });
+  }
+
+  private async idempotentResponse(application: InsightApplication, tripId: string, userId: string) {
+    const trip = await this.prisma.trip.findUnique({ where: { id: tripId }, select: { userId: true } });
+    if (!trip) throw new NotFoundException('Trip not found');
+    if (trip.userId !== userId) throw new ForbiddenException();
+    return {
+      ...(application.result as unknown as ApplyResult),
+      idempotent: true,
+      insight: await this.getInsights(tripId, userId),
+    };
+  }
+}

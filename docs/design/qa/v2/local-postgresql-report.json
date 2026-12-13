@@ -1,0 +1,18 @@
+{
+  "mode": "isolated PostgreSQL 15; provider fixtures, not live paid generation",
+  "migrations": "deploy twice, second no-op",
+  "checks": [
+    "parallel creation deduplicated",
+    "single interpretation job",
+    "generation idempotency",
+    "worker to draft",
+    "parallel adoption deduplicated",
+    "preview nonmutating",
+    "apply and undo",
+    "stale revision 409",
+    "owner isolation",
+    "public share strips private fields",
+    "reads trigger zero providers"
+  ],
+  "passed": true
+}

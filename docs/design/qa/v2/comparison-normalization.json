@@ -1,0 +1,102 @@
+[
+  {
+    "name": "home",
+    "reference": "01-home-states.png",
+    "sourcePixels": [
+      1704,
+      923
+    ],
+    "crop": [
+      23,
+      110,
+      398,
+      783
+    ],
+    "capture": "home-reference-state.png",
+    "capturePixels": [
+      585,
+      1130
+    ],
+    "normalizedAppContent": [
+      390,
+      753
+    ],
+    "order": "approved reference left; current implementation right",
+    "note": "Native navigation excluded; source boards have approximate content heights and no full physical status bar."
+  },
+  {
+    "name": "detail",
+    "reference": "04-trip-states.png",
+    "sourcePixels": [
+      1475,
+      1066
+    ],
+    "crop": [
+      24,
+      107,
+      462,
+      925
+    ],
+    "capture": "trip-reference-state.png",
+    "capturePixels": [
+      585,
+      1130
+    ],
+    "normalizedAppContent": [
+      390,
+      753
+    ],
+    "order": "approved reference left; current implementation right",
+    "note": "Native navigation excluded; source boards have approximate content heights and no full physical status bar."
+  },
+  {
+    "name": "share",
+    "reference": "07-share-states.png",
+    "sourcePixels": [
+      1474,
+      1067
+    ],
+    "crop": [
+      27,
+      126,
+      459,
+      899
+    ],
+    "capture": "share-reference-state.png",
+    "capturePixels": [
+      585,
+      1130
+    ],
+    "normalizedAppContent": [
+      390,
+      753
+    ],
+    "order": "approved reference left; current implementation right",
+    "note": "Native navigation excluded; source boards have approximate content heights and no full physical status bar."
+  },
+  {
+    "name": "expired",
+    "reference": "07-share-states.png",
+    "sourcePixels": [
+      1474,
+      1067
+    ],
+    "crop": [
+      508,
+      126,
+      459,
+      899
+    ],
+    "capture": "share-expired.png",
+    "capturePixels": [
+      585,
+      1130
+    ],
+    "normalizedAppContent": [
+      390,
+      753
+    ],
+    "order": "approved reference left; current implementation right",
+    "note": "Native navigation excluded; source boards have approximate content heights and no full physical status bar."
+  }
+]

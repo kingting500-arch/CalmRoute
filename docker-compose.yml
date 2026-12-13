@@ -1,0 +1,317 @@
+name: ${COMPOSE_PROJECT_NAME:-huaixu-candidate}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "5"
+
+x-hardened: &hardened
+  init: true
+  read_only: true
+  group_add:
+    - ${SECRET_GID:-20000}
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging: *default-logging
+
+x-db-environment: &db-environment
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+  POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+  POSTGRES_DB: ${POSTGRES_DB:-huaixu}
+  POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+
+x-api-environment: &api-environment
+  <<: *db-environment
+  NODE_ENV: production
+  PORT: "3000"
+  APP_VERSION: ${APP_VERSION:-candidate}
+  CORS_ORIGINS: ${CORS_ORIGINS:-}
+  JWT_SECRET_FILE: /run/secrets/jwt_secret
+  # Kept optional at Compose-model time so `migrate` can run with DB material
+  # alone. The API entrypoint still requires and validates it before Nest starts.
+  WX_APPID: ${WX_APPID:-}
+  WX_SECRET_FILE: /run/secrets/wx_secret
+  TENCENT_MAP_KEY_FILE: /run/secrets/tencent_map_key
+  # QWeather is an optional, all-or-none group. The API entrypoint rejects a
+  # partial group, while an entirely empty group starts with provider status
+  # `not_configured` so database migration and rules-only operation still work.
+  QWEATHER_API_HOST: ${QWEATHER_API_HOST:-}
+  QWEATHER_PROJECT_ID: ${QWEATHER_PROJECT_ID:-}
+  QWEATHER_KEY_ID: ${QWEATHER_KEY_ID:-}
+  QWEATHER_PRIVATE_KEY_FILE: /run/secrets/qweather_private_key
+
+x-db-secrets: &db-secrets
+  - postgres_password
+
+x-api-secrets: &api-secrets
+  - postgres_password
+  - jwt_secret
+  - wx_secret
+  - tencent_map_key
+  - qweather_private_key
+
+services:
+  db:
+    <<: *hardened
+    image: ${POSTGRES_IMAGE:-postgres:15-alpine}
+    user: "70:70"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      POSTGRES_DB: ${POSTGRES_DB:-huaixu}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256 --data-checksums
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=1777
+      - /var/run/postgresql:uid=70,gid=70,mode=0775
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  migrate:
+    <<: *hardened
+    image: huaixu-migrator:${APP_VERSION:-candidate}
+    build:
+      context: .
+      dockerfile: deploy/api/Dockerfile
+      target: migrator
+    restart: "no"
+    # Migrations deliberately receive only database material. They must remain
+    # runnable before WeChat, map, weather, edge, or backup credentials exist.
+    environment: *db-environment
+    secrets: *db-secrets
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+    networks:
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+
+  api:
+    <<: *hardened
+    image: huaixu-api:${APP_VERSION:-candidate}
+    build:
+      context: .
+      dockerfile: deploy/api/Dockerfile
+      target: runtime
+    environment: *api-environment
+    secrets: *api-secrets
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+    expose:
+      - "3000"
+    networks:
+      frontend:
+        gw_priority: 1
+      backend: {}
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:3000/api/health/ready')
+          .then(r=>{if(!r.ok)process.exit(1)})
+          .catch(()=>process.exit(1))
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
+  edge:
+    <<: *hardened
+    image: huaixu-edge:${APP_VERSION:-candidate}
+    build:
+      context: .
+      dockerfile: deploy/edge/Dockerfile
+      target: ${EDGE_BUILD_TARGET:-candidate}
+    user: "101:101"
+    ports:
+      - ${EDGE_BIND_ADDRESS:-127.0.0.1}:${EDGE_HTTPS_PORT:-18443}:8443
+    secrets:
+      - cloudflare_origin_certificate
+      - cloudflare_origin_private_key
+    tmpfs:
+      - /tmp:uid=101,gid=101,mode=1777
+    networks:
+      - frontend
+    depends_on:
+      api:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+  backup:
+    <<: *hardened
+    profiles: ["ops"]
+    image: huaixu-backup:${BACKUP_IMAGE_VERSION:-v1}
+    build:
+      context: .
+      dockerfile: ops/backup/Dockerfile
+    user: "70:70"
+    restart: "no"
+    command: ["/opt/backup/backup.sh"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      POSTGRES_DB: ${POSTGRES_DB:-huaixu}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      COS_BUCKET: ${COS_BUCKET:-unset}
+      COS_REGION: ${COS_REGION:-unset}
+      COS_PREFIX: ${COS_PREFIX:-unset}
+      COS_PRIVATE_BUCKET_CONFIRMED: ${COS_PRIVATE_BUCKET_CONFIRMED:-false}
+      COS_RETENTION_DELETE_CONFIRM: ${COS_RETENTION_DELETE_CONFIRM:-unset}
+      COS_SECRET_ID_FILE: /run/secrets/cos_secret_id
+      COS_SECRET_KEY_FILE: /run/secrets/cos_secret_key
+      BACKUP_ROOT: /backups
+    secrets:
+      - postgres_password
+      - cos_secret_id
+      - cos_secret_key
+    volumes:
+      - backup-data:/backups
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=1777
+    networks:
+      backend: {}
+      ops-egress:
+        gw_priority: 1
+    depends_on:
+      db:
+        condition: service_healthy
+        restart: true
+
+  verify-db:
+    <<: *hardened
+    profiles: ["verify"]
+    image: ${POSTGRES_IMAGE:-postgres:15-alpine}
+    user: "70:70"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256 --data-checksums
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - postgres_password
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=1777
+      - /var/run/postgresql:uid=70,gid=70,mode=0775
+      - /var/lib/postgresql/data:uid=70,gid=70,mode=0700
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  restore-verify:
+    <<: *hardened
+    profiles: ["verify"]
+    image: huaixu-backup:${BACKUP_IMAGE_VERSION:-v1}
+    build:
+      context: .
+      dockerfile: ops/backup/Dockerfile
+    user: "70:70"
+    restart: "no"
+    command: ["/opt/backup/restore-verify.sh"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      POSTGRES_DB: ${POSTGRES_DB:-huaixu}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      VERIFY_POSTGRES_HOST: verify-db
+      VERIFY_POSTGRES_PORT: "5432"
+      VERIFY_POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      VERIFY_POSTGRES_DB: huaixu_restore_verify
+      COS_BUCKET: ${COS_BUCKET:-unset}
+      COS_REGION: ${COS_REGION:-unset}
+      COS_PREFIX: ${COS_PREFIX:-unset}
+      COS_PRIVATE_BUCKET_CONFIRMED: ${COS_PRIVATE_BUCKET_CONFIRMED:-false}
+      COS_RETENTION_DELETE_CONFIRM: ${COS_RETENTION_DELETE_CONFIRM:-unset}
+      COS_SECRET_ID_FILE: /run/secrets/cos_secret_id
+      COS_SECRET_KEY_FILE: /run/secrets/cos_secret_key
+      BACKUP_ROOT: /backups
+    secrets:
+      - postgres_password
+      - cos_secret_id
+      - cos_secret_key
+    volumes:
+      - backup-data:/backups:ro
+    tmpfs:
+      - /tmp:uid=70,gid=70,mode=1777
+    networks:
+      backend: {}
+      ops-egress:
+        gw_priority: 1
+    depends_on:
+      verify-db:
+        condition: service_healthy
+
+networks:
+  frontend:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true
+  ops-egress:
+    driver: bridge
+
+volumes:
+  postgres-data:
+    name: ${POSTGRES_VOLUME_NAME:-huaixu-postgres-v2}
+  backup-data:
+    name: ${BACKUP_VOLUME_NAME:-huaixu-backups-v2}
+
+secrets:
+  postgres_password:
+    file: ${POSTGRES_PASSWORD_FILE:-./deploy/secrets/postgres_password}
+  jwt_secret:
+    file: ${JWT_SECRET_FILE:-./deploy/secrets/jwt_secret}
+  wx_secret:
+    file: ${WX_SECRET_FILE:-./deploy/secrets/wx_secret}
+  tencent_map_key:
+    file: ${TENCENT_MAP_KEY_FILE:-./deploy/secrets/tencent_map_key}
+  qweather_private_key:
+    # The tracked empty file is only an unconfigured sentinel. Supplying a real
+    # QWEATHER_PRIVATE_KEY_FILE replaces it with a Docker secret containing the
+    # original multiline Ed25519 PEM; the value never enters Compose env data.
+    file: ${QWEATHER_PRIVATE_KEY_FILE:-./deploy/api/empty-optional-secret}
+  cloudflare_origin_certificate:
+    file: ${CLOUDFLARE_ORIGIN_CERTIFICATE_FILE:-./deploy/secrets/cloudflare_origin_certificate.pem}
+  cloudflare_origin_private_key:
+    file: ${CLOUDFLARE_ORIGIN_PRIVATE_KEY_FILE:-./deploy/secrets/cloudflare_origin_private_key.pem}
+  cos_secret_id:
+    file: ${COS_SECRET_ID_FILE:-./deploy/secrets/cos_secret_id}
+  cos_secret_key:
+    file: ${COS_SECRET_KEY_FILE:-./deploy/secrets/cos_secret_key}

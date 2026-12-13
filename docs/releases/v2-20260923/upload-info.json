@@ -1,0 +1,23 @@
+{
+  "size": {
+    "total": 934336,
+    "packages": [
+      {
+        "name": "TOTAL",
+        "size": 934336
+      },
+      {
+        "name": "main",
+        "size": 902039
+      },
+      {
+        "name": "/pages/planning/",
+        "size": 31541
+      },
+      {
+        "name": "/pages/share/",
+        "size": 756
+      }
+    ]
+  }
+}

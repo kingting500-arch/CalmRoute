@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: huaixu
+          POSTGRES_PASSWORD: ci-postgres-password
+          POSTGRES_DB: huaixu
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U huaixu -d huaixu"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://huaixu:ci-postgres-password@127.0.0.1:5432/huaixu?schema=public
+      JWT_SECRET: ci-only-jwt-secret-at-least-32-characters
+      WX_APPID: ci-appid
+      WX_SECRET: ci-secret
+      SMOKE_PORT: "3101"
+      SMOKE_HEALTH_URL: http://127.0.0.1:3101/api/health/live
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install frozen dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Validate operation shell syntax
+        run: bash -n ops/*.sh ops/backup/*.sh
+      - name: Apply committed PostgreSQL migrations twice
+        run: |
+          pnpm db:migrate:deploy
+          pnpm db:migrate:deploy
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Test
+        run: pnpm test
+      - name: Build all workspaces
+        run: pnpm build
+      - name: Rebuild server twice and smoke dist/main
+        run: pnpm qa:server-repro
+      - name: Enforce mini-program package budgets
+        run: pnpm qa:client-budget
+      - name: Ensure the frozen install changed no lock data
+        run: git diff --exit-code -- pnpm-lock.yaml
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate candidate Compose model
+        run: docker compose --env-file deploy/.env.candidate.example -f docker-compose.yml config --quiet
+      - name: Validate production Compose model
+        run: docker compose --env-file deploy/.env.production.example -f docker-compose.yml -f deploy/compose.production.yml config --quiet
+      - name: Build API runtime and migrator
+        run: |
+          docker build --file deploy/api/Dockerfile --target runtime --tag huaixu-api:ci .
+          docker build --file deploy/api/Dockerfile --target migrator --tag huaixu-migrator:ci .
+      - name: Build candidate and production edge
+        run: |
+          docker build --file deploy/edge/Dockerfile --target candidate --tag huaixu-edge:candidate-ci .
+          docker build --file deploy/edge/Dockerfile --target production --tag huaixu-edge:production-ci .
+      - name: Validate candidate and production Nginx configs
+        run: |
+          secret_dir="$(mktemp -d)"
+          cleanup() {
+            rm -f -- \
+              "${secret_dir}/cloudflare_origin_certificate" \
+              "${secret_dir}/cloudflare_origin_private_key" \
+              "${secret_dir}/cloudflare_aop_ca"
+            rmdir -- "${secret_dir}" || true
+          }
+          trap cleanup EXIT
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -subj '/CN=example.com' \
+            -keyout "${secret_dir}/cloudflare_origin_private_key" \
+            -out "${secret_dir}/cloudflare_origin_certificate" >/dev/null 2>&1
+          cp "${secret_dir}/cloudflare_origin_certificate" "${secret_dir}/cloudflare_aop_ca"
+          secret_gid="$(id -g)"
+          chmod 0750 "${secret_dir}"
+          chmod 0640 "${secret_dir}"/*
+          for image in huaixu-edge:candidate-ci huaixu-edge:production-ci; do
+            docker run --rm --read-only \
+              --group-add "${secret_gid}" \
+              --tmpfs /tmp:rw,noexec,nosuid,size=16m,uid=101,gid=101,mode=1777 \
+              --mount "type=bind,source=${secret_dir},target=/run/secrets,readonly" \
+              "${image}" -t
+          done
+      - name: Build backup utility
+        run: docker build --file ops/backup/Dockerfile --tag huaixu-backup:ci .

@@ -1,0 +1,8 @@
+{
+  "mode": "real WeChat simulator login and production API, no mocked network; not a second physical phone",
+  "wxLoginStatus": 201,
+  "planningHomeStatus": 200,
+  "passed": true,
+  "existingShare": "public_read_200",
+  "shareRendered": true
+}

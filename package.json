@@ -1,0 +1,65 @@
+{
+  "name": "huaixu-xinglan",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "description": "槐序行澜 — 可视化行程管理微信小程序",
+  "scripts": {
+    "dev:client": "pnpm --filter @huaixu/client dev:weapp",
+    "dev:server": "pnpm --filter @huaixu/server start:dev",
+    "lint": "node ops/ci/run-workspace-script.mjs lint",
+    "typecheck": "pnpm build:shared && pnpm db:generate && pnpm --filter @huaixu/shared exec tsc --noEmit && pnpm --filter @huaixu/server exec tsc --noEmit && pnpm --filter @huaixu/client exec tsc --noEmit",
+    "test": "node ops/ci/run-workspace-script.mjs test",
+    "build": "pnpm build:shared && pnpm db:generate && pnpm build:server && pnpm build:client",
+    "build:client": "pnpm --filter @huaixu/client build:weapp",
+    "build:server": "pnpm --filter @huaixu/server build",
+    "build:shared": "pnpm --filter @huaixu/shared build",
+    "qa:server-repro": "node ops/ci/server-repro-smoke.mjs",
+    "qa:client-budget": "node ops/ci/check-client-budget.mjs",
+    "qa:candidate-performance": "node ops/candidate-performance-smoke.mjs",
+    "qa:candidate-map": "node ops/candidate-map-smoke.mjs",
+    "qa:candidate-qweather": "node ops/candidate-qweather-smoke.mjs",
+    "compose:config": "docker compose --env-file deploy/.env.candidate.example -f docker-compose.yml config --quiet",
+    "compose:config:production": "docker compose --env-file deploy/.env.production.example -f docker-compose.yml -f deploy/compose.production.yml config --quiet",
+    "db:migrate": "pnpm --filter @huaixu/server prisma:migrate",
+    "db:migrate:deploy": "pnpm --filter @huaixu/server prisma:migrate:deploy",
+    "db:generate": "pnpm --filter @huaixu/server prisma:generate"
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "brace-expansion@1": "1.1.18",
+      "brace-expansion@2": "2.0.2",
+      "brace-expansion@5": "5.0.9",
+      "fast-uri@3": "3.1.5",
+      "immutable": "5.1.8",
+      "lodash": "4.18.0",
+      "multer": "2.2.0",
+      "nanoid@3": "3.3.17",
+      "postcss": "8.5.18",
+      "shell-quote": "1.9.0",
+      "swiper": "12.1.2",
+      "websocket-driver": "0.7.5",
+      "ws": "8.21.0"
+    },
+    "onlyBuiltDependencies": [
+      "@parcel/watcher",
+      "@swc/core",
+      "@tarojs/binding",
+      "@tarojs/cli",
+      "core-js-pure",
+      "core-js",
+      "esbuild",
+      "@nestjs/core",
+      "@prisma/client",
+      "@prisma/engines",
+      "prisma"
+    ]
+  },
+  "devDependencies": {
+    "prisma": "^5.22.0"
+  }
+}

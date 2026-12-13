@@ -1,0 +1,44 @@
+import { connect } from './weapp-automator.mjs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { tree, waitFor, tap } from './weapp-tree.mjs';
+const output = resolve('docs/design/qa/v2');
+await mkdir(output, { recursive: true });
+const app = await connect();
+const timeout = setTimeout(() => { console.error('WeChat QA deadline'); app.disconnect(); process.exit(1); }, 90000);
+const report = { mode: 'real WeChat simulator, isolated PostgreSQL response fixtures', checks: [] };
+try {
+  console.log('page', (await app.currentPage()).path);
+  const context = await (await fetch('http://127.0.0.1:3339/qa/context')).json();
+  const shared = await (await fetch(`http://127.0.0.1:3339/api/share/${context.shareToken}`)).json();
+  await app.mockWxMethod('request', { statusCode: 200, data: shared });
+  await app.reLaunch(`/pages/share/view/index?token=${context.shareToken}`);
+  await waitFor(app, { className: 'share-v2__owner' });
+  assert.match((await tree(app)).nodes.map(node => node.text).join(''), /杭州/);
+  await app.screenshot({ path: resolve(output, 'share-valid.png') });
+  report.checks.push('anonymous share displays title and timeline');
+  await app.reLaunch(`/pages/trip/detail/index?token=${context.shareToken}`);
+  await waitFor(app, { className: 'share-v2__owner' });
+  report.checks.push('legacy detail token entry renders directly without redirect');
+  await app.mockWxMethod('request', { statusCode: 404, data: { message: 'Shared trip not found' } });
+  await app.reLaunch(`/pages/share/view/index?token=${context.shareToken}`);
+  await waitFor(app, { text: '暂时打不开' });
+  await app.screenshot({ path: resolve(output, 'share-expired.png') });
+  report.checks.push('expired link leaves loading and explains expiry');
+  await app.mockWxMethod('request', { statusCode: 503, data: { message: '暂时无法连接，请再试一次' } });
+  await app.reLaunch(`/pages/share/view/index?token=${context.shareToken}`);
+  await waitFor(app, { text: '暂时没加载出来' });
+  await app.screenshot({ path: resolve(output, 'share-error.png') });
+  await app.mockWxMethod('request', { statusCode: 200, data: shared });
+  await tap(app, 'v2-primary');
+  await waitFor(app, { className: 'share-v2__owner' });
+  report.checks.push('network error retry returns to valid share');
+  report.passed = true;
+  await writeFile(resolve(output, 'weapp-report.json'), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report));
+} finally {
+  clearTimeout(timeout);
+  await app.restoreWxMethod('request').catch(() => undefined);
+  app.disconnect();
+}

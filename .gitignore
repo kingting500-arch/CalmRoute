@@ -1,0 +1,46 @@
+node_modules/
+dist/
+.env
+.env.local
+*.log
+.DS_Store
+Thumbs.db
+
+# Taro
+packages/client/.temp/
+packages/client/.rn_temp/
+packages/client/.swc/
+
+# Prisma
+packages/server/prisma/dev.db
+packages/server/prisma/dev.db-*
+
+# TypeScript incremental state
+*.tsbuildinfo
+
+# Build outputs
+artifacts/
+packages/shared/dist/
+packages/server/dist/
+packages/client/dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+project.private.config.json
+**/project.private.config.json
+
+# Local assistant state and nested worktrees
+.claude/settings.local.json
+.claude/worktrees/
+.worktrees/
+
+# Deployment runtime material
+deploy/.env
+deploy/.env.candidate
+deploy/.env.production
+deploy/secrets/*
+!deploy/secrets/README.md
+ops/backups/

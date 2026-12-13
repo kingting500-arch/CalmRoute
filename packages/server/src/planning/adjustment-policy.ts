@@ -1,0 +1,13 @@
+import { BadRequestException } from '@nestjs/common';
+export type AdjustmentAction = 'later' | 'relax' | 'rest_afternoon' | 'replace' | 'text';
+
+/** A deliberately small language surface; unclear requests never mutate a trip. */
+export function understandAdjustment(text: string, startDate: Date, endDate: Date, selectedDate?: string): { action: 'later' | 'relax' | 'rest_afternoon'; selectedDate?: string } {
+  const value = text.trim().replace(/[，。！？,!.\s]/g, '');
+  const match = value.match(/^(?:第([一二三123])天)?(下午不逛景点了?|下午休息|晚一小时出发|晚点出门|轻松一点|慢一点)$/);
+  if (!match) throw new BadRequestException('这句话还不够明确。可以说“第二天下午不逛景点了”“晚一小时出发”或“轻松一点”，也可选择一个地点替换。');
+  const index = match[1] ? ({ 一: 1, 二: 2, 三: 3 }[match[1]] || Number(match[1])) - 1 : null;
+  const date = index === null ? selectedDate : new Date(startDate.getTime() + index * 86400_000).toISOString().slice(0, 10);
+  if (date && (date < startDate.toISOString().slice(0, 10) || date > endDate.toISOString().slice(0, 10))) throw new BadRequestException('行程里没有这一天，请重新选择');
+  return { action: match[2].startsWith('下午') ? 'rest_afternoon' : match[2].startsWith('晚') ? 'later' : 'relax', selectedDate: date };
+}

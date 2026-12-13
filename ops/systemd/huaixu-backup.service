@@ -1,0 +1,12 @@
+[Unit]
+Description=Huaixu PostgreSQL backup to Tencent COS
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/huaixu/current
+ExecStart=/usr/bin/bash /opt/huaixu/current/ops/run-backup.sh /opt/huaixu/shared/deploy.env
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

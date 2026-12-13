@@ -1,0 +1,10 @@
+services:
+  edge:
+    build:
+      target: production
+    secrets:
+      - cloudflare_aop_ca
+
+secrets:
+  cloudflare_aop_ca:
+    file: ${CLOUDFLARE_AOP_CA_FILE:-./deploy/secrets/cloudflare_aop_ca.pem}

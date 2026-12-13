@@ -1,0 +1,12 @@
+[Unit]
+Description=Verify a Huaixu COS backup by restoring into an ephemeral PostgreSQL
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/huaixu/current
+ExecStart=/usr/bin/bash /opt/huaixu/current/ops/run-restore-verify.sh /opt/huaixu/shared/deploy.env
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

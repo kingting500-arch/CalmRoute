@@ -1,0 +1,23 @@
+{
+  "date": "2026-09-23",
+  "version": "v2-20260923-0130",
+  "environment": "production API and independent worker",
+  "passed": true,
+  "generationSeconds": 9.09,
+  "quality": "partial",
+  "nodes": 9,
+  "verifiedPlaces": 3,
+  "weatherNotices": 2,
+  "model": "gpt-5.6-luna",
+  "usage": {
+    "interpret": { "inputTokens": 496, "outputTokens": 98 },
+    "generate": { "inputTokens": 1510, "outputTokens": 231 }
+  },
+  "checks": ["real live generation", "idempotent generate and adoption", "adjust apply undo", "anonymous share", "read-only no new model jobs", "synthetic verification data cleaned"],
+  "earlierFailure": "One interpretation attempt failed; no automatic upstream replay. Existing deterministic question fallback remains available. A separate deliberate release check completed successfully.",
+  "publicHttp": { "live": 200, "ready": 200, "planningHomeAnonymous": 401, "invalidShare": 404 },
+  "preCutoverBackup": { "file": "/opt/huaixu/backups/manual/v2-20260923-0130/pre-cutover.dump", "bytes": 29521, "sha256": "eb258405bbd0538d8adc254cdc02cfb89b7c419c032aa80db7a0296b017e7b95" },
+  "clientUpload": { "version": "2.0.0", "result": "official DevTools CLI upload succeeded", "mainBytes": 902039, "planningBytes": 31541, "shareBytes": 756, "totalBytes": 934336 },
+  "wechatApproval": "not submitted or published by this agent; public-platform browser access blocked by tool policy",
+  "boundary": "Production flow uses a synthetic user. Genuine WeChat simulator login and existing public-share rendering are separately recorded in wechat-live.json. No second physical phone claim. No COS backup claim."
+}

@@ -1,0 +1,80 @@
+import { connect } from './weapp-automator.mjs';
+import { tree, waitFor, tap } from './weapp-tree.mjs';
+import { resolve } from 'node:path';
+import { writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+const app = await connect();
+const timer = setTimeout(() => { app.disconnect(); process.exit(1); }, 120000);
+const output = resolve('docs/design/qa/v2');
+const api = async (path, data, method = 'POST') => {
+  const response = await fetch(`http://127.0.0.1:3339${path}`, data ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) } : undefined);
+  const result = await response.json(); if (!response.ok) throw new Error(result.message); return result;
+};
+const fixtures = {};
+const install = () => app.mockWxMethod('request', function(options, replies) {
+  const path = options.url.split('/api')[1];
+  return { statusCode: replies[path] ? 200 : 404, data: replies[path] || { message: 'QA fixture not provided' } };
+}, fixtures);
+const report = { mode: 'actual Taro events in WeChat simulator; responses from isolated PostgreSQL; mocked wx login/storage; not production or real user authentication', checks: [] };
+try {
+  const context = await api('/qa/context');
+  fixtures['/planning/home'] = await api('/api/planning/home');
+  fixtures['/auth/wx-login'] = { token: 'qa-fixture-not-a-real-token', user: { id: context.userId, nickname: '旅行者', avatarUrl: '' } };
+  let session = await api('/api/planning/sessions', { prompt: '杭州两天，不想太累', idempotencyKey: `weapp-${Date.now()}` });
+  for (let i = 0; i < 20 && ['queued', 'running'].includes(session.job?.status); i++) { await new Promise(r => setTimeout(r, 250)); session = await api(`/api/planning/sessions/${session.id}`); }
+  fixtures['/planning/sessions'] = session;
+  fixtures[`/planning/sessions/${session.id}`] = session;
+  await app.mockWxMethod('login', { code: 'qa-fixture-code' });
+  await app.mockWxMethod('setStorageSync', function() {});
+  await app.mockWxMethod('removeStorageSync', function() {});
+  await app.mockWxMethod('getStorageSync', '');
+  await install();
+  console.log('fixtures installed');
+  await app.reLaunch('/pages/index/index');
+  await waitFor(app, { className: 'home-v2__start' });
+  await tap(app, 'v2-primary');
+  await waitFor(app, { text: '出发日期定了吗' });
+  console.log('date question rendered');
+  await app.screenshot({ path: resolve(output, 'planning-question.png') });
+  report.checks.push('home start, mock login, date question');
+  session = await api(`/api/planning/sessions/${session.id}/answers`, { expectedVersion: session.version, questionId: 'dates', value: 'undecided' }, 'PATCH');
+  fixtures[`/planning/sessions/${session.id}/answers`] = session;
+  await install(); await tap(app, 'plan-flow__option');
+  await waitFor(app, { text: '有什么一定要保留' });
+  console.log('constraints question rendered');
+  await app.screenshot({ path: resolve(output, 'planning-constraints.png') });
+  session = await api(`/api/planning/sessions/${session.id}/answers`, { expectedVersion: session.version, questionId: 'constraints', value: '[]' }, 'PATCH');
+  fixtures[`/planning/sessions/${session.id}/answers`] = session;
+  await install(); await tap(app, 'plan-flow__option');
+  await waitFor(app, { className: 'plan-flow__ready' });
+  console.log('ready rendered');
+  await app.screenshot({ path: resolve(output, 'planning-ready.png') });
+  report.checks.push('two answers reach ready, no invented dates');
+  const job = await api(`/api/planning/sessions/${session.id}/generate`, { expectedVersion: session.version, idempotencyKey: `weapp-gen-${Date.now()}` });
+  fixtures[`/planning/sessions/${session.id}/generate`] = job;
+  for (let i = 0; i < 20 && !session.draft; i++) { await new Promise(r => setTimeout(r, 250)); session = await api(`/api/planning/sessions/${session.id}`); }
+  assert.ok(session.draft);
+  fixtures[`/planning/jobs/${job.id}`] = { ...session.job, session };
+  fixtures[`/planning/sessions/${session.id}`] = session;
+  await install(); await tap(app, 'v2-primary');
+  await waitFor(app, { className: 'plan-flow__proposal' });
+  console.log('draft rendered');
+  await app.screenshot({ path: resolve(output, 'planning-draft.png') });
+  report.checks.push('generation and polling render full draft');
+  const adoption = await api(`/api/planning/sessions/${session.id}/adopt`, { draftVersion: session.draftVersion });
+  assert.equal(adoption.tripId, null);
+  fixtures[`/planning/sessions/${session.id}/adopt`] = adoption;
+  fixtures['/planning/home'] = await api('/api/planning/home');
+  await install(); await tap(app, 'v2-primary');
+  await waitFor(app, { className: 'home-v2__trip' });
+  await new Promise(r => setTimeout(r, 2000));
+  await app.screenshot({ path: resolve(output, 'home-data.png') });
+  report.checks.push('undated adoption returns home without creating a fake dated trip');
+  report.passed = true;
+  await writeFile(resolve(output, 'weapp-flow-report.json'), JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report));
+} finally {
+  clearTimeout(timer);
+  for (const method of ['request', 'login', 'setStorageSync', 'removeStorageSync', 'getStorageSync']) await app.restoreWxMethod(method).catch(() => undefined);
+  app.disconnect();
+}

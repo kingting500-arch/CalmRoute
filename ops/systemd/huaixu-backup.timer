@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Huaixu PostgreSQL backup
+
+[Timer]
+OnCalendar=*-*-* 02:17:00 Asia/Shanghai
+RandomizedDelaySec=15m
+Persistent=true
+Unit=huaixu-backup.service
+
+[Install]
+WantedBy=timers.target

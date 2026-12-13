@@ -1,0 +1,82 @@
+# Optional overlay: enable only with an approved deployment and existing CPA credential path.
+services:
+  api:
+    environment:
+      CPA_BASE_URL: ${CPA_BASE_URL:-https://api.example.com}
+      CPA_MODEL: ${CPA_MODEL:-gpt-6-luna}
+      CPA_API_KEY_FILE: /run/secrets/cpa_api_key
+      CPA_CREDENTIAL_FORMAT: ${CPA_CREDENTIAL_FORMAT:-plain}
+      PLANNING_WORKER: "false"
+      PLANNING_QUOTA_MODE: ${PLANNING_QUOTA_MODE:-standard}
+      PLANNING_DAILY_GENERATION_LIMIT: ${PLANNING_DAILY_GENERATION_LIMIT:-3}
+      PLANNING_PROVIDER_DAILY_LIMIT: ${PLANNING_PROVIDER_DAILY_LIMIT:-50}
+      PLANNING_MAX_ACTIVE_PER_USER: ${PLANNING_MAX_ACTIVE_PER_USER:-2}
+      PLANNING_MAX_ACTIVE_GLOBAL: ${PLANNING_MAX_ACTIVE_GLOBAL:-20}
+    secrets:
+      - cpa_api_key
+
+  planning-worker:
+    image: huaixu-api:${APP_VERSION:-candidate}
+    init: true
+    read_only: true
+    group_add: ["${SECRET_GID:-20000}"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    command: ["node", "dist/planning-worker.js"]
+    environment:
+      NODE_ENV: production
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-huaixu}
+      POSTGRES_DB: ${POSTGRES_DB:-huaixu}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+      WX_APPID: ${WX_APPID:-}
+      WX_SECRET_FILE: /run/secrets/wx_secret
+      TENCENT_MAP_KEY_FILE: /run/secrets/tencent_map_key
+      QWEATHER_API_HOST: ${QWEATHER_API_HOST:-}
+      QWEATHER_PROJECT_ID: ${QWEATHER_PROJECT_ID:-}
+      QWEATHER_KEY_ID: ${QWEATHER_KEY_ID:-}
+      QWEATHER_PRIVATE_KEY_FILE: /run/secrets/qweather_private_key
+      CPA_BASE_URL: ${CPA_BASE_URL:-https://api.example.com}
+      CPA_MODEL: ${CPA_MODEL:-gpt-6-luna}
+      CPA_API_KEY_FILE: /run/secrets/cpa_api_key
+      CPA_CREDENTIAL_FORMAT: ${CPA_CREDENTIAL_FORMAT:-plain}
+      PLANNING_WORKER: "true"
+      PLANNING_QUOTA_MODE: ${PLANNING_QUOTA_MODE:-standard}
+      PLANNING_DAILY_GENERATION_LIMIT: ${PLANNING_DAILY_GENERATION_LIMIT:-3}
+      PLANNING_PROVIDER_DAILY_LIMIT: ${PLANNING_PROVIDER_DAILY_LIMIT:-50}
+      PLANNING_MAX_ACTIVE_PER_USER: ${PLANNING_MAX_ACTIVE_PER_USER:-2}
+      PLANNING_MAX_ACTIVE_GLOBAL: ${PLANNING_MAX_ACTIVE_GLOBAL:-20}
+    secrets:
+      - postgres_password
+      - jwt_secret
+      - wx_secret
+      - tencent_map_key
+      - qweather_private_key
+      - cpa_api_key
+    tmpfs:
+      - /tmp:uid=10001,gid=10001,mode=1777
+    networks:
+      frontend: { gw_priority: 1 }
+      backend: {}
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');process.exit(Date.now()-Number(fs.readFileSync('/tmp/planning-worker-heartbeat','utf8'))<90000?0:1)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    # No published ports. One worker, one upstream attempt at a time.
+    deploy:
+      replicas: 1
+
+secrets:
+  cpa_api_key:
+    file: ${CPA_API_KEY_FILE:?An existing server-side CPA credential file is required}

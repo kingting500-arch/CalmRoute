@@ -1,0 +1,107 @@
+{
+  "date": "2026-09-23",
+  "status": "awaiting-full-visual-approval",
+  "selectedResult": "exec-c3d50903-0ed2-4b02-92a8-d8a8eaf541b4",
+  "tool": "built-in image_gen",
+  "entries": [
+    {
+      "file": "00-selected-direction.png",
+      "source": "exec-c3d50903-0ed2-4b02-92a8-d8a8eaf541b4.png",
+      "screens": 3,
+      "title": "已选视觉方向：首页空状态、追问、方案预览",
+      "File": "00-selected-direction.png",
+      "Bytes": 1491270,
+      "SHA256": "87D7C97B0F320E02780523EBE47588A518E5DDA617E703B526EE92F53494E6BA",
+      "Screens": 3,
+      "Verified": true
+    },
+    {
+      "file": "01-home-states.png",
+      "source": "exec-44f59e11-f86b-470e-999d-c87228a89e33.png",
+      "screens": 4,
+      "title": "首页有数据、加载、请求失败、搜索无结果",
+      "File": "01-home-states.png",
+      "Bytes": 1276621,
+      "SHA256": "2B766ABF13B3DAEE82426B8A084C6794CE1D3CEE20CB740245782C3C5E72B0A8",
+      "Screens": 4,
+      "Verified": true
+    },
+    {
+      "file": "02-interview-states.png",
+      "source": "exec-d21aec27-e098-4763-a07b-86d46e860048.png",
+      "screens": 3,
+      "title": "未定日期、时间冲突、偏好修改",
+      "File": "02-interview-states.png",
+      "Bytes": 1422117,
+      "SHA256": "FFC4FABFB3172C2939C81DA49645AA703C513B4EAD7EB6F51554E9DF998039DD",
+      "Screens": 3,
+      "Verified": true
+    },
+    {
+      "file": "03-generation-states.png",
+      "source": "exec-f3f1cbe6-085f-4750-9b94-5783c570b39e.png",
+      "screens": 4,
+      "title": "生成中、离开后恢复、生成失败、基础方案",
+      "File": "03-generation-states.png",
+      "Bytes": 1651184,
+      "SHA256": "295426014366B853BE7D13BF96EEFB89C258937546FFA8BD5E267CCDAED2A0AB",
+      "Screens": 4,
+      "Verified": true
+    },
+    {
+      "file": "04-trip-states.png",
+      "source": "exec-abfeeaee-653d-4b94-b71f-48a9ad2e2a64.png",
+      "screens": 3,
+      "title": "出发前、在途中、详情下半屏",
+      "File": "04-trip-states.png",
+      "Bytes": 1577426,
+      "SHA256": "226F6B7B14081C594F81AF1F9A53226A59275A610A7624B1EC9CC2BDE93AA05E",
+      "Screens": 3,
+      "Verified": true
+    },
+    {
+      "file": "05-adjustment-states.png",
+      "source": "exec-7059c580-ff2a-47d1-bfe1-fe5fb43349fe.png",
+      "screens": 4,
+      "title": "调整预览、固定保护、预览过期、应用与撤销",
+      "File": "05-adjustment-states.png",
+      "Bytes": 1424587,
+      "SHA256": "C90A898B5D8F6E2EB98227162585378E7738339FF64B14447F1B10F08333012A",
+      "Screens": 4,
+      "Verified": true
+    },
+    {
+      "file": "06-editor-states.png",
+      "source": "exec-ae3fdc2a-6197-4792-8b27-0d5b1f866c22.png",
+      "screens": 4,
+      "title": "新增校验、交通编辑、地图权限拒绝、保存失败（已修正）",
+      "File": "06-editor-states.png",
+      "Bytes": 1261329,
+      "SHA256": "931130A2E076B8359FFCF051DE4D73F30A783A2233D89EB1CAF623EC155806B2",
+      "Screens": 4,
+      "Verified": true
+    },
+    {
+      "file": "07-share-states.png",
+      "source": "exec-33e293a4-027a-4067-a921-cadb3f659288.png",
+      "screens": 3,
+      "title": "分享有效、失效、暂时请求失败",
+      "File": "07-share-states.png",
+      "Bytes": 1413436,
+      "SHA256": "F5064CCF8659F3B1F28206B5ECA99DEB8406B85D01DC5DA7A8BCDFF697E6390E",
+      "Screens": 3,
+      "Verified": true
+    },
+    {
+      "file": "08-poster-states.png",
+      "source": "exec-8fc6de98-e807-42dd-942c-bdfef5de76a6.png",
+      "screens": 3,
+      "title": "海报预览、生成中、相册权限拒绝",
+      "File": "08-poster-states.png",
+      "Bytes": 1566776,
+      "SHA256": "C0BE8A18CDF7DF733B30F28BD3B8C215814402FEE9251A01FC83D27275568D35",
+      "Screens": 3,
+      "Verified": true
+    }
+  ]
+}
