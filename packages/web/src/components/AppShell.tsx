@@ -1,11 +1,12 @@
 import { Link, Outlet, useLocation } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { Download, Luggage, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { locales } from '../i18n/locale';
 import { myTrips } from '../lib/travel';
 import { installApp, updateApp, useShell } from '../lib/pwa';
+import { UndoToast } from './UndoToast';
 
 export function useTrips() {
   const online = useShell(state => state.online);
@@ -17,12 +18,13 @@ export function useTrips() {
 }
 
 function Banners() {
-  const { online, diagnosed, dismissed, install, updateReady } = useShell();
+  const { online, diagnosed, dismissed, install, updateReady, undo } = useShell();
   const { t } = useLocale();
   const prompt = install && diagnosed && !dismissed;
   return <>
     {!online && <div role="status" className="notice"><WifiOff size={18} />{t('offline')}</div>}
-    {(updateReady || prompt) && <aside className="banner" role="status">
+    {undo && <UndoToast key={undo.optId} change={undo} />}
+    {!undo && (updateReady || prompt) && <aside className="banner" role="status">
       {updateReady ? <RefreshCw size={18} /> : <Download size={18} />}
       <span>{t(updateReady ? 'update' : 'installHint')}</span>
       <button className="action" onClick={() => updateReady ? void updateApp(true) : void installApp()}>
@@ -55,7 +57,7 @@ export function AppShell() {
       </nav>
     </header>
     <Banners />
-    <main><Outlet /></main>
+    <main><Suspense fallback={<p role="status">{t('busy')}</p>}><Outlet /></Suspense></main>
     <footer><Link to="/status">{t('status')}</Link></footer>
   </>;
 }

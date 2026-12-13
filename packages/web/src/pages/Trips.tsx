@@ -1,15 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { OptStreamEvent, Trip, TripOptimization } from '@huaixu/shared';
+import type { Trip } from '@huaixu/shared';
 import { ArrowRight, Clock3 } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { api, ApiError } from '../lib/api';
-import { loadProof, loadShare, loadTrip, recording } from '../lib/travel';
+import { loadShare, loadTrip, recording } from '../lib/travel';
 import { shiftLate } from '../lib/offline';
-import { completeDiagnosis, useShell } from '../lib/pwa';
+import { useShell } from '../lib/pwa';
 import { useTrips } from '../components/AppShell';
-import { Metrics, Missing, Source, Switch, Timeline } from '../components/Itinerary';
+import { Metrics, Missing, Source, Timeline } from '../components/Itinerary';
 import cover from '../assets/v2/hangzhou-cover.jpg';
 import small from '../assets/v2/hangzhou-cover-420.webp';
 
@@ -58,11 +58,15 @@ export function TripPage({ today = false }: { today?: boolean }) {
   const { locale, t } = useLocale();
   const online = useShell(state => state.online);
   const navigate = useNavigate();
+  const cache = useQueryClient();
   const query = useQuery({ queryKey: ['trip', id, locale], queryFn: () => loadTrip(id, locale) });
   const trip = query.data?.value;
   const optimize = useMutation({
     mutationFn: async () => recording(id, locale)?.optimization ?? api.optimize(id, { expectedRevision: trip?.revision }),
-    onSuccess: result => navigate('/trips/' + id + '/optimize/' + result.id),
+    onSuccess: result => {
+      cache.setQueryData(['proof', id, result.id, locale], { value: result, recorded: query.data?.recorded });
+      navigate('/trips/' + id + '/optimize/' + result.id);
+    },
   });
   if (!query.data || !trip || query.error) return <Waiting error={query.error} />;
   return <section className="sheet surface">
@@ -77,47 +81,6 @@ export function TripPage({ today = false }: { today?: boolean }) {
       </div>
       {optimize.isError && <p role="alert">{t('unavailable')}</p>}
     </>}
-  </section>;
-}
-
-function Progress({ result, onDone }: { result: TripOptimization; onDone: () => void }) {
-  const { t } = useLocale();
-  const [event, setEvent] = useState<OptStreamEvent | undefined>(result.progress.at(-1));
-  const [failed, fail] = useState(false);
-  useEffect(() => {
-    if (result.progress.at(-1)?.stage === 'error') return;
-    return api.stream(result.tripId, result.id, next => {
-      setEvent(next);
-      if (next.stage === 'done') onDone();
-    }, () => fail(true));
-  }, [result, onDone]);
-  return <p role="status">{t(failed ? 'error' : event?.stage ?? 'reading')} {event?.skipped && t('skipped')}</p>;
-}
-
-export function ComparisonPage() {
-  const { id = '', optId = '' } = useParams();
-  const { locale, t } = useLocale();
-  const [after, compare] = useState(true);
-  const query = useQuery({ queryKey: ['proof', id, optId, locale], queryFn: () => loadProof(id, optId, locale) });
-  const result = query.data?.value;
-  useEffect(() => { if (result?.proof) completeDiagnosis(); }, [result]);
-  if (!query.data || !result || query.error) return <Waiting error={query.error} />;
-  const snapshot = after ? result.afterSnapshot : result.beforeSnapshot;
-  return <section className="sheet surface">
-    <h1>{t('proof')}</h1><Source {...query.data} />
-    {result.proof && snapshot ? <>
-      <div className="row">
-        <strong>{snapshot.destination}</strong>
-        <Switch after={after} onChange={compare} />
-      </div>
-      <Metrics proof={result.proof} after={after} />
-      {result.locale === locale && result.verifiedReasons.map(reason => <p key={reason}>{reason}</p>)}
-      <Timeline nodes={snapshot.nodes} zone={snapshot.timeZone} />
-    </> : !query.data.savedAt && <Progress key={optId} result={result} onDone={query.refetch} />}
-    <div className="row">
-      <Link className="text-button" to={'/trips/' + id}>{t('open')}</Link>
-      <Link className="action" to={'/trips/' + id + '/today'}>{t('today')} <ArrowRight size={18} /></Link>
-    </div>
   </section>;
 }
 

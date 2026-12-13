@@ -67,6 +67,10 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       }
       await page.reload();
       await page.locator('html[lang="en"] h1').waitFor();
+      assert.equal(await page.locator('.metrics strong').first().textContent(), '81');
+      await page.getByRole('button', { name: 'Before', exact: true }).click();
+      assert.equal(await page.locator('.metrics strong').first().textContent(), '54');
+      await page.locator('.cities button').first().click();
       await page.getByRole('button', { name: 'Before', exact: true }).click();
       assert.equal(await page.locator('.metrics strong').first().textContent(), String(hangzhou.proof.scoreBefore));
       await page.getByRole('button', { name: 'After', exact: true }).click();
@@ -94,7 +98,24 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       await page.goto(origin + '/trips/sample');
       await page.locator('time').first().waitFor();
       await page.goto(origin + '/trips/sample/optimize/opt');
-      await page.locator('time').first().waitFor();
+      await page.locator('.after time').first().waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await capture(page, width + '-proof');
+      if (width < 640) {
+        await page.locator('.collapse-proof').click();
+        assert.ok(await page.locator('.proof-summary .metrics').isHidden());
+        await page.getByRole('button', { name: 'Before', exact: true }).click();
+        assert.ok(await page.locator('.before time').first().isVisible());
+        assert.ok(await page.locator('.after time').first().isHidden());
+        await page.getByRole('button', { name: 'Changes', exact: true }).click();
+        await page.locator('.change-list').waitFor();
+        await page.getByRole('button', { name: 'After', exact: true }).click();
+      } else {
+        const locks = await page.locator('article[data-tone="fixed"]').evaluateAll(elements =>
+          elements.map(el => el.getBoundingClientRect().top));
+        assert.equal(locks.length, 2);
+        assert.equal(locks[0], locks[1]);
+      }
       const optimized = await times();
       const publicCalls = calls.length;
       await page.goto(origin + '/status');

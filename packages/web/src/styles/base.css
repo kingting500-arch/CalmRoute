@@ -16,7 +16,7 @@ button, a { cursor: pointer; text-decoration: none; touch-action: manipulation; 
 button, nav a, footer a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; }
 button:disabled { cursor: default; opacity: 0.6; }
 :focus-visible { outline: 3px solid var(--accent-apricot); outline-offset: 3px; }
-time, dd, .tabular-nums, a, button, input { font-variant-numeric: tabular-nums; }
+time, dd, .tabular-nums, a, button, input, select, textarea, h1, h2, h3 { font-variant-numeric: tabular-nums; }
 h1 { font: 600 clamp(2.125rem, 4.2vw, 3.5rem)/1.15 var(--font-display); letter-spacing: -0.02em; text-wrap: balance; }
 h2 { font-size: var(--text-section); font-weight: 600; line-height: 1.4; }
 p { color: var(--ink-secondary); }
@@ -39,7 +39,7 @@ svg { flex-shrink: 0; stroke-width: 1.75; }
 .masthead {
   width: min(calc(100% - var(--gutter) * 2), 1360px);
   margin-inline: auto;
-  height: 68px;
+  height: 64px;
   display: flex;
   align-items: center;
   justify-content: space-between;

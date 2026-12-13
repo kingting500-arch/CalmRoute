@@ -49,7 +49,17 @@ it('shares guest initialization, sends the active locale and protects every muta
   expect(body(8)).toEqual(draft);
   await api.answer('p', 1, 'duration', '2');
   expect(fetchMock.mock.calls[9][1]?.method).toBe('PATCH');
+  await api.adopt('p', 2);
+  await api.job('j');
+  await api.plan('p');
+  await api.optimization('t', 'o');
+  await api.apply('t', 'o', { expectedRevision: 1, selectedOpIndices: [0] });
+  await api.undo('t', 'o', { expectedRevision: 2 });
+  for (const [url] of fetchMock.mock.calls.slice(9)) expect(url).toMatch(/\?locale=en$/);
+  expect(body(14)).toEqual({ expectedRevision: 1, selectedOpIndices: [0] });
+  expect(body(15)).toEqual({ expectedRevision: 2 });
   for (const [, options] of fetchMock.mock.calls) {
+    if (options?.method === 'GET') continue;
     expect(options?.credentials).toBe('include');
     expect(new Headers(options?.headers).get('X-CalmRoute')).toBe('1');
   }
@@ -109,7 +119,7 @@ it.each(['done', 'error'])('lets EventSource reconnect, then closes on %s', asyn
   const receive = vi.fn();
   const stop = api.stream('t', 'o', receive);
   await Promise.resolve();
-  expect(ctor).toHaveBeenCalledWith('/api/trips/t/optimize/o/stream', { withCredentials: true });
+  expect(ctor).toHaveBeenCalledWith('/api/trips/t/optimize/o/stream?locale=zh-TW', { withCredentials: true });
   source.onerror();
   const event = { stage: 'ai_refining', at: '2026-12-13T10:00:00Z', skipped: true };
   source.onmessage({ data: JSON.stringify(event) });

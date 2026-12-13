@@ -7,6 +7,7 @@ interface InstallRequest extends Event {
 }
 
 interface ShellState {
+  undo?: { tripId: string; optId: string; revision: number; expires: number };
   online: boolean;
   diagnosed: boolean;
   install?: InstallRequest;

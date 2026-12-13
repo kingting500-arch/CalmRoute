@@ -1,0 +1,28 @@
+.entry-page { width: min(980px, 100%); margin-inline: auto; overflow-wrap: anywhere; }
+.entry-page > h1 { font-size: clamp(30px, 3.3vw, 40px); margin-bottom: 12px; }
+.entry-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(20px, 3vw, 38px);
+  margin-top: 26px;
+}
+.entry-panel { padding: clamp(18px, 2.5vw, 30px); }
+.entry-aside { padding: 16px 2px; }
+.entry-aside h2 { margin-bottom: 10px; font-size: 17px; }
+.entry-example {
+  display: grid;
+  grid-template-columns: 52px 1fr auto;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  padding: 14px 0;
+  text-align: left;
+  color: var(--brand-pine);
+}
+.entry-example + .entry-example { border-top: 1px dashed var(--border-hairline); }
+.entry-example img { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; }
+.entry-example:hover span { text-decoration: underline; text-underline-offset: 4px; }
+@media (max-width: 799px) {
+  .entry-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 18px; }
+}

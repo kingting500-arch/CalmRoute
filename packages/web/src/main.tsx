@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+import { StrictMode, lazy } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Route, Routes } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -6,10 +6,13 @@ import { MotionConfig } from 'framer-motion';
 import './i18n';
 import './styles/base.css';
 import { AppShell } from './components/AppShell';
-import { Home } from './pages/Home';
-import { ImportPage, PlanPage } from './pages/Entry';
-import { TripPage, ComparisonPage, TripsPage, SharePage, StatusPage } from './pages/Trips';
+import { LandingPage, TryDemoPage } from './pages/LandingPage';
+import { TripPage, TripsPage, SharePage, StatusPage } from './pages/Trips';
 import { Missing } from './components/Itinerary';
+
+const ImportPage = lazy(() => import('./pages/ImportPage').then(m => ({ default: m.ImportPage })));
+const PlanPage = lazy(() => import('./pages/PlanPage').then(m => ({ default: m.PlanPage })));
+const OptimizeProofPage = lazy(() => import('./pages/OptimizeProofPage').then(m => ({ default: m.OptimizeProofPage })));
 
 const client = new QueryClient({
   defaultOptions: {
@@ -26,12 +29,13 @@ createRoot(document.getElementById('root')!).render(
         <BrowserRouter>
           <Routes>
             <Route element={<AppShell />}>
-              <Route index element={<Home />} />
+              <Route index element={<LandingPage />} />
+              <Route path="try/:slug" element={<TryDemoPage />} />
               <Route path="import" element={<ImportPage />} />
               <Route path="plan" element={<PlanPage />} />
               <Route path="trips" element={<TripsPage />} />
               <Route path="trips/:id" element={<TripPage />} />
-              <Route path="trips/:id/optimize/:optId" element={<ComparisonPage />} />
+              <Route path="trips/:id/optimize/:optId" element={<OptimizeProofPage />} />
               <Route path="trips/:id/today" element={<TripPage today />} />
               <Route path="s/:token" element={<SharePage />} />
               <Route path="status" element={<StatusPage />} />

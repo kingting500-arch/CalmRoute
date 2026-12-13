@@ -1,5 +1,12 @@
+import { importMessages } from './import';
+import { planMessages } from './plan';
+import { showcaseMessages } from './showcase';
+
 // Every key must have all three translations. Place names stay as supplied by the API.
 const messages = {
+  ...importMessages,
+  ...planMessages,
+  ...showcaseMessages,
   brand: ['槐序行澜', '槐序行瀾', '槐序行澜'],
   language: ['选择语言', '選擇語言', 'Language'],
   trips: ['我的行程', '我的行程', 'My Trips'],
@@ -19,7 +26,7 @@ const messages = {
   refresh: ['刷新', '重新整理', 'Refresh'],
   close: ['关闭', '關閉', 'Close'],
   hero: ['让每一程，都留有余地。', '讓每一程，都留有餘地。', 'Make room for the trip.'],
-  intro: ['贴上你的攻略，找出撞车的安排、绕远的路。看看怎么走更顺，给喜欢的地方多留一点时间。', '貼上你的行程，找出衝突的安排、繞遠的路。看看怎麼走更順，給喜歡的地方多留一點時間。', 'Paste your itinerary to catch clashes and detours. Compare routes and spend more time in the places you love.'],
+  intro: ['贴上攻略，先找出时间冲突，再用地图核对路程。看看怎么走更顺，给喜欢的地方多留一点时间。无需登录。', '貼上行程，先找出時間衝突，再用地圖核對路程。看看怎麼走更順，給喜歡的地方多留一點時間。無需登入。', 'Paste your itinerary to spot clashes and check travel times against the map. Find a smoother route and linger where you like. No sign-in needed.'],
   check: ['检查并优化我的行程', '檢查並最佳化我的行程', 'Check my itinerary'],
   checkNote: ['粘贴攻略、备忘录或聊天记录', '貼上攻略、備忘錄或聊天記錄', 'Paste notes, messages or a travel guide'],
   start: ['开始检查', '開始檢查', 'Get started'],
@@ -90,7 +97,7 @@ const messages = {
   verifying: ['逐项核验', '逐項核對', 'Verifying changes'],
   done: ['对比已生成', '比較已完成', 'Comparison ready'],
   error: ['优化中断，请重新打开行程。', '調整中斷，請重新開啟行程。', 'Optimization stopped. Reopen the trip to retry.'],
-} satisfies Record<string, [string, string, string]>;
+} satisfies Record<string, readonly [string, string, string]>;
 
 function dictionary(index: 0 | 1 | 2) {
   return { translation: Object.fromEntries(Object.entries(messages).map(([key, translations]) => [key, translations[index]])) };

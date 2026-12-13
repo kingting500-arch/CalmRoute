@@ -96,11 +96,14 @@ const trip = (id: string) => `/trips/${encodeURIComponent(id)}`;
 const preview = (id: string, optId: string) => `${trip(id)}/optimize/${encodeURIComponent(optId)}`;
 const plan = (id: string) => `/planning/sessions/${encodeURIComponent(id)}`;
 const share = (token: string) => `/shares/${encodeURIComponent(token)}`;
+// Strict DTOs reject extra body keys on answer, adopt, commit, apply and undo.
+const localized = (path: string) => path + '?locale=' + getLocale();
 const stages: readonly OptStreamEvent['stage'][] = [
   'reading', 'routing', 'solving', 'ai_refining', 'verifying', 'done', 'error',
 ];
 
-function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => void, onError?: (error: Error) => void) {
+function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => void, onError?: (error: Error) => void,
+  onConnected?: (connected: boolean) => void) {
   let source: EventSource | undefined;
   let stopped = false;
   function close() {
@@ -115,7 +118,8 @@ function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => v
   }
   void guest().then(() => {
     if (stopped) return;
-    source = new EventSource(`/api${preview(id, optId)}/stream`, { withCredentials: true });
+    source = new EventSource(localized(`/api${preview(id, optId)}/stream`), { withCredentials: true });
+    source.onopen = () => { if (!stopped) onConnected?.(true); };
     source.onmessage = ({ data }) => {
       if (stopped) return;
       let event: OptStreamEvent;
@@ -132,6 +136,7 @@ function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => v
       onEvent(event);
     };
     source.onerror = () => {
+      if (!stopped) onConnected?.(false);
       // Keep the native Last-Event-ID reconnect while CONNECTING.
       if (source?.readyState === EventSource.CLOSED) fail(new ApiError(0, 'Optimization stream closed'));
     };
@@ -177,18 +182,18 @@ export const api = {
   fork: (token: string) => request<ShareForkResponse>(`${share(token)}/fork`, {}),
   extract: (text: string) => request<ImportDraft>('/import/extract', { text, locale: getLocale() } satisfies ImportExtractRequest),
   // CommitDto accepts only the draft and the confirmed fields. The draft already stores its extraction language.
-  commit: (body: ImportCommitRequest) => request<ImportCommitResult>(`/import/commit?locale=${getLocale()}`, body),
+  commit: (body: ImportCommitRequest) => request<ImportCommitResult>(localized('/import/commit'), body),
 
   createPlan: (prompt: string, idempotencyKey: string = crypto.randomUUID()) =>
     request<PlanningSessionView>('/planning/sessions', { prompt, idempotencyKey, locale: getLocale() }),
-  plan: (id: string) => request<PlanningSessionView>(plan(id)),
+  plan: (id: string) => request<PlanningSessionView>(localized(plan(id))),
   answer: (id: string, expectedVersion: number, questionId: Question, value: string) =>
-    request<PlanningSessionView>(`${plan(id)}/answers`, { expectedVersion, questionId, value }, 'PATCH'),
+    request<PlanningSessionView>(localized(`${plan(id)}/answers`), { expectedVersion, questionId, value }, 'PATCH'),
   generate: (id: string, expectedVersion: number, idempotencyKey: string = crypto.randomUUID()) =>
     request<PlanningJobView>(`${plan(id)}/generate`, { expectedVersion, idempotencyKey, locale: getLocale() }),
-  job: (id: string) => request<PlanningJobView>(`/planning/jobs/${encodeURIComponent(id)}`),
+  job: (id: string) => request<PlanningJobView>(localized(`/planning/jobs/${encodeURIComponent(id)}`)),
   adopt: (id: string, draftVersion: number, startDate?: string) =>
-    request<{ session: PlanningSessionView; tripId: string | null }>(`${plan(id)}/adopt`, { draftVersion, startDate }),
+    request<{ session: PlanningSessionView; tripId: string | null }>(localized(`${plan(id)}/adopt`), { draftVersion, startDate }),
 
   adjust: (id: string, body: AdjustmentRequest) => request<AdjustmentPreview>(`${trip(id)}/adjustments`, {
     ...body, idempotencyKey: body.idempotencyKey ?? crypto.randomUUID(), locale: getLocale(),
@@ -202,9 +207,9 @@ export const api = {
     ...options, locale: getLocale(), stream: true, idempotencyKey: options.idempotencyKey ?? crypto.randomUUID(),
   } satisfies OptimizeRequest),
   stream,
-  optimization: (id: string, optId: string) => request<TripOptimization>(preview(id, optId)),
+  optimization: (id: string, optId: string) => request<TripOptimization>(localized(preview(id, optId))),
   apply: (id: string, optId: string, body: ApplyOptimizationRequest) =>
-    request<OptimizationChangeResponse>(`${preview(id, optId)}/apply`, body),
+    request<OptimizationChangeResponse>(localized(`${preview(id, optId)}/apply`), body),
   undo: (id: string, optId: string, body: UndoOptimizationRequest = {}) =>
-    request<OptimizationChangeResponse>(`${preview(id, optId)}/undo`, body),
+    request<OptimizationChangeResponse>(localized(`${preview(id, optId)}/undo`), body),
 };
