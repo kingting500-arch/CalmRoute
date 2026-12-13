@@ -6,3 +6,6 @@ export * from './types/analysis';
 export * from './types/insight';
 export * from './insights/engine';
 export * from './types/planning';
+export * from './types/optimization';
+export { computeComfortScoreV2, evaluateSchedule, shouldAcceptCandidate, verifyScheduleCandidate } from './insights/comfort';
+export * from './insights/optimize';

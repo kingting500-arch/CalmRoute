@@ -10,15 +10,12 @@ import {
   TripSnapshot,
 } from '../types/insight';
 import { TripNode } from '../types/node';
+import {
+  compareTripNodes, dayKey, estimateMinutes, getDaySpan, groupDays, isLocked, isStop, MINUTE_MS, minuteOfDay, parseClock,
+} from './schedule';
+import { dayLoad, evaluateSchedule } from './comfort';
 
-const MINUTE_MS = 60_000;
-
-export function compareTripNodes(a: TripNode, b: TripNode): number {
-  const time = Date.parse(a.startTime) - Date.parse(b.startTime);
-  if (time !== 0) return time;
-  const order = a.sortOrder - b.sortOrder;
-  return order !== 0 ? order : a.id.localeCompare(b.id);
-}
+export { compareTripNodes } from './schedule';
 
 function stableHash(value: string): string {
   let hash = 0x811c9dc5;
@@ -37,57 +34,6 @@ function metadata(node: TripNode): Record<string, unknown> {
   return node.metadata && typeof node.metadata === 'object' && !Array.isArray(node.metadata)
     ? node.metadata
     : {};
-}
-
-function validTimeZone(timeZone: string): string {
-  try {
-    new Intl.DateTimeFormat('en', { timeZone }).format(0);
-    return timeZone;
-  } catch {
-    return 'UTC';
-  }
-}
-
-function zonedParts(value: string, timeZone: string): Record<string, string> {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: validTimeZone(timeZone),
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  });
-  return formatter.formatToParts(new Date(value)).reduce<Record<string, string>>((result, part) => {
-    if (part.type !== 'literal') result[part.type] = part.value;
-    return result;
-  }, {});
-}
-
-function dayKey(value: string, timeZone: string): string {
-  const parts = zonedParts(value, timeZone);
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
-
-function minuteOfDay(value: string, timeZone: string): number {
-  const parts = zonedParts(value, timeZone);
-  return Number(parts.hour) * 60 + Number(parts.minute);
-}
-
-function parseClock(value: unknown): number | null {
-  if (typeof value !== 'string') return null;
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
-  if (!match) return null;
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  return hour <= 23 && minute <= 59 ? hour * 60 + minute : null;
-}
-
-function getDaySpan(startDate: string, endDate: string): number {
-  const start = Date.parse(`${startDate}T00:00:00Z`);
-  const end = Date.parse(`${endDate}T00:00:00Z`);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return 1;
-  return Math.max(1, Math.round((end - start) / 86_400_000) + 1);
 }
 
 function buildChecklist(snapshot: TripSnapshot, nodes: TripNode[]): TripChecklistItem[] {
@@ -139,49 +85,6 @@ function priorityRank(priority: InsightPriority): number {
   return priority === 'blocking' ? 0 : priority === 'important' ? 1 : 2;
 }
 
-function calculateComfort(snapshot: TripSnapshot, nodes: TripNode[], risks: Risk[]): number | null {
-  if (nodes.length === 0) return null;
-  const errors = risks.filter(risk => risk.level === 'error').length;
-  const warnings = risks.length - errors;
-  const riskScore = Math.max(0, 100 - errors * 25 - warnings * 10);
-  const groups = new Map<string, TripNode[]>();
-  nodes.forEach(node => {
-    const key = dayKey(node.startTime, snapshot.timeZone);
-    groups.set(key, [...(groups.get(key) ?? []), node]);
-  });
-
-  const densityLimit = snapshot.metadata?.pace === 'relaxed' ? 7 : snapshot.metadata?.pace === 'packed' ? 10 : 8;
-  const density = [...groups.values()].map(dayNodes => {
-    const hours = dayNodes.reduce((sum, node) => sum + Math.max(0, Date.parse(node.endTime) - Date.parse(node.startTime)) / 3_600_000, 0);
-    return hours <= densityLimit ? 100 : Math.max(0, 100 - (hours - densityLimit) * 25);
-  });
-  const family = snapshot.metadata?.travelerProfile === 'family';
-  const earliest = family ? 540 : 480;
-  const latest = family ? 1200 : 1260;
-  const rest = [...groups.values()].map(dayNodes => {
-    const sorted = [...dayNodes].sort(compareTripNodes);
-    let score = 100;
-    const first = minuteOfDay(sorted[0].startTime, snapshot.timeZone);
-    const last = minuteOfDay(sorted[sorted.length - 1].endTime, snapshot.timeZone);
-    if (first < earliest) score -= Math.min(40, (earliest - first) / 6);
-    if (last > latest) score -= Math.min(40, (last - latest) / 6);
-    return Math.max(0, score);
-  });
-  const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / Math.max(1, values.length);
-  return Math.round(riskScore * 0.4 + average(density) * 0.35 + average(rest) * 0.25);
-}
-
-function haversineMinutes(a: TripNode, b: TripNode): number | null {
-  if (a.latitude == null || a.longitude == null || b.latitude == null || b.longitude == null) return null;
-  const radians = (degrees: number) => degrees * Math.PI / 180;
-  const earthKm = 6371;
-  const latitude = radians(b.latitude - a.latitude);
-  const longitude = radians(b.longitude - a.longitude);
-  const value = Math.sin(latitude / 2) ** 2
-    + Math.cos(radians(a.latitude)) * Math.cos(radians(b.latitude)) * Math.sin(longitude / 2) ** 2;
-  const distanceKm = earthKm * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
-  return Math.max(1, Math.ceil(distanceKm / 30 * 60));
-}
 
 export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildContext): TripInsight {
   const nodes = [...snapshot.nodes].sort(compareTripNodes);
@@ -250,17 +153,20 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
     const gapMinutes = Math.floor((Date.parse(next.startTime) - Date.parse(node.endTime)) / MINUTE_MS);
     if (gapMinutes < 0) {
       const overlap = Math.abs(gapMinutes);
+      const locked = isLocked(next);
       risks.push({ level: 'error', type: 'time_overlap', message: `“${node.title}”和“${next.title}”时间重叠。`, nodeIds: [node.id, next.id] });
       pushRecommendation(recommendations, {
         kind: 'resolve_overlap', priority: 'blocking', sources: ['rules'], confidence: 'high',
-        title: `将 ${next.title} 后移 ${overlap} 分钟`, reason: `前一项尚未结束，已重叠 ${overlap} 分钟。`,
+        title: locked ? `避开固定安排 ${next.title}` : `将 ${next.title} 后移 ${overlap} 分钟`, reason: `前一项尚未结束，已重叠 ${overlap} 分钟。`,
         affectedNodeIds: [node.id, next.id], evidence: [{ code: 'overlap', label: '重叠时长', value: overlap, unit: '分钟' }],
-        action: { mode: 'one_tap', label: '后移后一项', operation: 'shift_node', params: { nodeId: next.id, shiftMinutes: overlap } },
+        action: locked ? { mode: 'open_editor', label: '调整前一项' }
+          : { mode: 'one_tap', label: '后移后一项', operation: 'shift_node', params: { nodeId: next.id, shiftMinutes: overlap } },
       });
       continue;
     }
-    if (node.type === NodeType.TRANSPORT || next.type === NodeType.TRANSPORT) continue;
-    const estimated = haversineMinutes(node, next);
+    if (node.type === NodeType.TRANSPORT || next.type === NodeType.TRANSPORT || !isStop(node) || !isStop(next)
+      || nodeDay !== dayKey(next.startTime, snapshot.timeZone)) continue;
+    const estimated = estimateMinutes(node, next, snapshot.metadata?.preferredTransport);
     const required = estimated ?? 30;
     if (gapMinutes < required) {
       risks.push({ level: 'warning', type: 'insufficient_commute', message: `“${node.title}”到“${next.title}”的路上时间可能不足。`, nodeIds: [node.id, next.id] });
@@ -272,7 +178,7 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
           { code: 'available_gap', label: '已有间隔', value: gapMinutes, unit: '分钟' },
           { code: 'estimated_commute', label: '粗估通勤', value: required, unit: '分钟' },
         ],
-        action: estimated == null
+        action: estimated == null || isLocked(next)
           ? { mode: 'open_editor', label: '补地点或时间' }
           : { mode: 'preview', label: '预览补路程', operation: 'insert_commute_and_shift', params: { fromNodeId: node.id, toNodeId: next.id, durationMinutes: required } },
       });
@@ -294,34 +200,32 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
     action: { mode: 'open_editor', label: '接着安排' }, discriminator: item.key,
   }));
 
-  const groups = new Map<string, TripNode[]>();
-  nodes.forEach(node => {
-    const date = dayKey(node.startTime, snapshot.timeZone);
-    groups.set(date, [...(groups.get(date) ?? []), node]);
-  });
-  const densityLimit = snapshot.metadata?.pace === 'relaxed' ? 7 : snapshot.metadata?.pace === 'packed' ? 10 : 8;
-  groups.forEach((dayNodes, date) => {
-    const hours = dayNodes.reduce((sum, node) => sum + Math.max(0, Date.parse(node.endTime) - Date.parse(node.startTime)) / 3_600_000, 0);
-    if (hours > densityLimit) pushRecommendation(recommendations, {
+  groupDays(nodes, snapshot.timeZone).forEach((dayNodes, date) => {
+    const { active, hours, limit, scenic, scenicLimit, first, last, early, late } = dayLoad(snapshot, dayNodes);
+    if (hours > limit || scenic > scenicLimit) pushRecommendation(recommendations, {
       kind: 'reduce_day_load', priority: 'optional', sources: ['rules'], confidence: 'high',
-      title: `${date} 的安排偏满`, reason: `活动总时长约 ${hours.toFixed(1)} 小时，超过当前节奏的 ${densityLimit} 小时参考线。`,
-      affectedNodeIds: dayNodes.map(node => node.id), evidence: [{ code: 'scheduled_hours', label: '安排时长', value: Number(hours.toFixed(1)), unit: '小时' }],
+      title: `${date} 的安排偏满`, reason: hours > limit
+        ? `活动总时长约 ${hours.toFixed(1)} 小时，超过当前节奏的 ${limit} 小时参考线。`
+        : `共安排 ${scenic} 个景点，超过当前节奏建议的 ${scenicLimit} 个。`,
+      affectedNodeIds: active.map(node => node.id), evidence: [{ code: 'scheduled_hours', label: '安排时长', value: Number(hours.toFixed(1)), unit: '小时' }],
       action: { mode: 'open_editor', label: '查看当天' }, discriminator: date,
     });
-    const sorted = [...dayNodes].sort(compareTripNodes);
-    const first = minuteOfDay(sorted[0].startTime, snapshot.timeZone);
-    const last = minuteOfDay(sorted[sorted.length - 1].endTime, snapshot.timeZone);
-    const early = snapshot.metadata?.travelerProfile === 'family' ? 540 : 480;
-    const late = snapshot.metadata?.travelerProfile === 'family' ? 1200 : 1260;
     if (first < early || last > late) pushRecommendation(recommendations, {
       kind: 'protect_rest', priority: 'optional', sources: ['rules'], confidence: 'high',
       title: `${date} 注意休息时间`, reason: first < early ? '当天开始得比较早。' : '当天结束得比较晚。',
-      affectedNodeIds: sorted.map(node => node.id), evidence: [{ code: 'day_window', label: '活动跨度', value: `${Math.floor(first / 60)}:${String(first % 60).padStart(2, '0')}-${Math.floor(last / 60)}:${String(last % 60).padStart(2, '0')}` }],
+      affectedNodeIds: active.map(node => node.id), evidence: [{ code: 'day_window', label: '活动跨度', value: `${Math.floor(first / 60)}:${String(first % 60).padStart(2, '0')}-${Math.floor(last / 60)}:${String(last % 60).padStart(2, '0')}` }],
       action: { mode: 'open_editor', label: '查看当天' }, discriminator: date,
     });
   });
 
-  const comfortScore = calculateComfort(snapshot, nodes, risks);
+  const { score, pitfalls } = evaluateSchedule(snapshot);
+  const comfortScore = nodes.length ? score : null;
+  for (const pitfall of pitfalls) {
+    if (pitfall.category === 'attraction_closed'
+      && !risks.some(risk => risk.type === 'attraction_closed' && risk.nodeIds[0] === pitfall.nodeIds[0])) {
+      risks.push({ type: 'attraction_closed', level: 'error', message: pitfall.message, nodeIds: pitfall.nodeIds });
+    }
+  }
   const completionPercent = Math.round((checklist.length - pending.length) / checklist.length * 100);
   const overview = {
     completionPercent,
@@ -345,6 +249,7 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
     readiness: { score: completionPercent, missingKeys: pending.map(item => item.key) },
     comfort: { score: comfortScore, confidence: nodes.length > 0 ? 'high' : 'low' },
     analysis: { risks, comfortScore },
+    pitfalls,
     overview,
     recommendations,
     coverage: {
@@ -376,7 +281,7 @@ function routeRecommendation(snapshot: TripSnapshot, fact: RouteFact): TripRecom
       { code: 'available_gap', label: '已有间隔', value: Math.max(0, gap), unit: '分钟' },
       { code: 'map_commute', label: '地图通勤', value: fact.durationMinutes, unit: '分钟' },
     ],
-    action: {
+    action: isLocked(to) ? { mode: 'open_editor', label: '调整前一项' } : {
       mode: 'preview',
       label: '预览补路程',
       operation: 'insert_commute_and_shift',
@@ -428,6 +333,16 @@ export function mergeInsightEnrichments(
   enrichments: InsightEnrichments,
 ): TripInsight {
   const coveredPairs = new Set((enrichments.routes ?? []).map(route => `${route.fromNodeId}:${route.toNodeId}`));
+  const { score, pitfalls } = evaluateSchedule(snapshot, enrichments);
+  const comfortScore = snapshot.nodes.length ? score : null;
+  const risks = core.analysis.risks.filter(risk =>
+    risk.type !== 'insufficient_commute' || !coveredPairs.has(risk.nodeIds.join(':')),
+  );
+  for (const item of pitfalls) {
+    if (item.category === 'insufficient_commute' && coveredPairs.has(item.nodeIds.join(':'))) {
+      risks.push({ level: 'warning', type: item.category, message: item.message, nodeIds: item.nodeIds });
+    }
+  }
   const recommendations = core.recommendations.filter(item =>
     item.kind !== 'add_commute' || !coveredPairs.has(`${item.affectedNodeIds[0]}:${item.affectedNodeIds[1]}`),
   );
@@ -443,6 +358,7 @@ export function mergeInsightEnrichments(
   (enrichments.weather ?? []).filter(fact => fact.adverse).forEach(fact => {
     const affected = snapshot.nodes.filter(node =>
       [NodeType.ATTRACTION, NodeType.FREE_TIME].includes(node.type)
+      && node.metadata.outdoor !== false && node.metadata.isOutdoor !== false
       && dayKey(node.startTime, snapshot.timeZone) === fact.date,
     );
     if (affected.length === 0) return;
@@ -467,6 +383,10 @@ export function mergeInsightEnrichments(
     ...core,
     generatedAt: enrichments.refreshedAt ?? core.generatedAt,
     status: degraded ? 'partial' : 'complete',
+    pitfalls,
+    comfort: { ...core.comfort, score: comfortScore },
+    analysis: { risks, comfortScore },
+    overview: { ...core.overview, riskCount: risks.length, unresolvedCount: core.overview.pendingCount + risks.length },
     recommendations,
     coverage: { ...core.coverage, map: mapCoverage, weather: weatherCoverage },
     attributions: [...new Map(attributions.map(item => [item.provider, item])).values()],

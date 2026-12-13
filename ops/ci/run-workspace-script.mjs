@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
@@ -8,23 +8,23 @@ if (!scriptName) {
   process.exit(2);
 }
 
-const packages = ['shared', 'server', 'client'];
-const runnable = packages.filter(name => {
+const clientBuild = scriptName === 'build:client';
+const packages = clientBuild ? ['client'] : ['shared', 'server', 'client'];
+for (const name of packages) {
+  if (name === 'client' && !existsSync(join('packages', name))) {
+    console.log(`[quality] Skipping ${scriptName}: packages/client is absent.`);
+    continue;
+  }
   const manifest = JSON.parse(readFileSync(join('packages', name, 'package.json'), 'utf8'));
-  return Boolean(manifest.scripts?.[scriptName]);
-});
-
-if (runnable.length === 0) {
-  console.warn(`[quality] No workspace package currently defines "${scriptName}"; gate is recorded but has no package runner yet.`);
-  process.exit(0);
-}
-
-for (const name of runnable) {
+  const script = clientBuild ? 'build:weapp' : scriptName;
+  const clientTsc = name === 'client' && script === 'typecheck' && !manifest.scripts?.typecheck;
+  if (!clientTsc && !manifest.scripts?.[script]) throw new Error(`Missing ${script} script in packages/${name}`);
   const pnpmCli = process.env.npm_execpath;
   const command = pnpmCli ? process.execPath : (process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
-  const args = pnpmCli
-    ? [pnpmCli, '--filter', `@huaixu/${name}`, scriptName]
-    : ['--filter', `@huaixu/${name}`, scriptName];
+  const args = [
+    ...(pnpmCli ? [pnpmCli] : []), '--filter', `@huaixu/${name}`, '--fail-if-no-match',
+    ...(clientTsc ? ['exec', 'tsc', '--noEmit'] : ['run', script]),
+  ];
   const result = spawnSync(command, args, {
     stdio: 'inherit',
     shell: !pnpmCli && process.platform === 'win32',

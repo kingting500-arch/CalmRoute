@@ -2,6 +2,7 @@ import { NodeType } from '../enums/nodeType';
 
 export interface TripNode {
   id: string;
+  isLocked?: boolean;
   type: NodeType;
   title: string;
   location: string;
