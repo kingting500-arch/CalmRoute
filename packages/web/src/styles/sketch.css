@@ -7,8 +7,13 @@
   color: var(--brand-pine);
   font-size: var(--text-meta);
 }
+.sketch-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
 .sketch-cover {
-  position: relative;
   flex: 0 0 auto;
   border-radius: 14px;
   overflow: hidden;
@@ -19,19 +24,6 @@
   height: clamp(86px, 12vh, 136px);
   object-fit: cover;
   object-position: center 54%;
-}
-.sketch-cover h2 {
-  position: absolute;
-  bottom: 9px;
-  left: 10px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-radius: 9px;
-  font-size: 14px;
-  background-color: rgb(255 254 250 / 94%);
-  box-shadow: 0 2px 8px rgb(31 78 67 / 10%);
 }
 .sketch-paper {
   flex: 1;

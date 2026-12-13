@@ -155,9 +155,9 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
     else if (key) select(key);
   };
   return <section className="route-sketch" aria-label={t('routeSketch')}>
+    <h2 className="sketch-heading"><Route size={16} />{t('day', { n: dayIndex + 1 })} · {t('routeSketch')}</h2>
     <div className="sketch-cover">
       <img src={destination?.includes('杭州') || /hangzhou/i.test(destination ?? '') ? lake : hills} alt="" />
-      <h2><Route size={16} />{t('day', { n: dayIndex + 1 })} · {t('routeSketch')}</h2>
     </div>
     <div className="sketch-paper">
       <div className="sketch-caption">
