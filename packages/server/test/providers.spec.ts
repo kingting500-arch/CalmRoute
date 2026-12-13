@@ -104,6 +104,27 @@ describe('external provider degradation', () => {
     expect(result.facts[0].durationMinutes).toBe(minutes);
   });
 
+  it('retries direction requests when Tencent Map returns status 120 (QPS limit)', async () => {
+    cache.get.mockResolvedValue(null);
+    cache.put.mockResolvedValue(undefined);
+    let calls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return Response.json({ status: 120, message: '此key每秒请求量已达到上限' });
+      }
+      return Response.json({ status: 0, result: { routes: [{ distance: 3200, duration: 12 }] } });
+    });
+    const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
+    const result = await provider.getRoutes([{
+      fromNodeId: 'a', toNodeId: 'b', mode: 'driving',
+      from: { latitude: 30.25, longitude: 120.15 }, to: { latitude: 30.24, longitude: 120.1 },
+    }]);
+    expect(calls).toBe(2);
+    expect(result.coverage.status).toBe('complete');
+    expect(result.facts[0].durationMinutes).toBe(12);
+  });
+
   it('uses the shared 12 km/h urban estimate even with a legacy walking hint for mixed trips', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);

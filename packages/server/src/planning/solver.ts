@@ -165,11 +165,20 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripN
     }
   }
   const original = slots.map(slot => slot.node);
+  const preserveIndices = original.map((_, i) => i);
   for (const softHours of [true, false]) {
     const order = solveOrder({ blocks, start: midnight, visit: transition(softHours) }, unlocked);
     if (!order) continue;
     const times = place(order, softHours);
-    if (times) return { original, ordered: order.map(i => original[i]), times };
+    if (!times) continue;
+    const reordered = order.some((index, pos) => index !== pos);
+    const fallbackTimes = reordered ? place(preserveIndices, softHours) : undefined;
+    return {
+      original,
+      ordered: order.map(i => original[i]),
+      times,
+      preserve: fallbackTimes ? { original, ordered: original, times: fallbackTimes } : undefined,
+    };
   }
 }
 
@@ -226,32 +235,38 @@ export function solverCandidate(before: TripSnapshot, facts: ScheduleFacts): Opt
     const route = dayRoute(available, facts, departure ? next : undefined);
     if (!route) continue;
     const baseline = evaluateSchedule(day, facts);
-    // A move may hit a fixed departure at the old start time even though
-    // the optimal order fits earlier. Try freeing its slots first if needed.
-    const advance: OptimizeOp[] = [];
-    route.original.forEach((node, slot) => {
-      const target = route.times.get(route.ordered[slot].id);
-      if (target && target.start < start(node)) advance.push({
-        type: 'retime', nodeId: node.id, startTime: iso(target.start), endTime: iso(target.start + duration(node)),
+    const variants = route.preserve
+      ? [{ original: route.original, ordered: route.ordered, times: route.times }, route.preserve]
+      : [{ original: route.original, ordered: route.ordered, times: route.times }];
+    for (const variant of variants) {
+      const advance: OptimizeOp[] = [];
+      variant.original.forEach((node, slot) => {
+        const target = variant.times.get(variant.ordered[slot].id);
+        if (target && target.start < start(node)) advance.push({
+          type: 'retime', nodeId: node.id, startTime: iso(target.start), endTime: iso(target.start + duration(node)),
+        });
       });
-    });
-    for (const attempt of ['forward', 'reverse', 'advance']) {
-      try {
-        const reorder = moves(route.original, route.ordered, attempt === 'reverse');
-        if (attempt === 'advance') reorder.unshift(...advance);
-        const moved = applyOptimizeOps(available, reorder, facts);
-        const timing = timingOps(moved, route.times);
-        const result = evaluateSchedule(applyOptimizeOps(moved, timing, facts), facts);
-        if (result.score >= baseline.score && result.commuteMinutes <= baseline.commuteMinutes
-          && result.backtrackIndex <= baseline.backtrackIndex && (result.score > baseline.score
-            || result.commuteMinutes < baseline.commuteMinutes || departure
-            || baseline.pitfalls.some(item => item.severity === 'blocking'))) {
-          ops.push(...backup, ...reorder, ...timing);
+      let applied = false;
+      for (const attempt of ['forward', 'reverse', 'advance']) {
+        try {
+          const reorder = moves(variant.original, variant.ordered, attempt === 'reverse');
+          if (attempt === 'advance') reorder.unshift(...advance);
+          const moved = applyOptimizeOps(available, reorder, facts);
+          const timing = timingOps(moved, variant.times);
+          const result = evaluateSchedule(applyOptimizeOps(moved, timing, facts), facts);
+          if (result.score >= baseline.score && result.commuteMinutes <= baseline.commuteMinutes
+            && result.backtrackIndex <= baseline.backtrackIndex && (result.score > baseline.score
+              || result.commuteMinutes < baseline.commuteMinutes || departure
+              || baseline.pitfalls.some(item => item.severity === 'blocking'))) {
+            ops.push(...backup, ...reorder, ...timing);
+            applied = true;
+          }
+          break;
+        } catch (error) {
+          if (!(error instanceof ScheduleConflictError)) throw error;
         }
-        break;
-      } catch (error) {
-        if (!(error instanceof ScheduleConflictError)) throw error;
       }
+      if (applied) break;
     }
   }
   // A cross-day conflict must not escape the solver, even provisionally.

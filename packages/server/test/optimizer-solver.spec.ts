@@ -113,4 +113,21 @@ describe('deterministic per-day routing', () => {
     expect(after.nodes.map(n => n.id)).toEqual(['a', 'bc', 'c']);
     expect(after.nodes[1].metadata).toMatchObject({ fromNodeId: 'a', toNodeId: 'c', durationMinutes: 12 });
   });
+
+  it('repairs overlapping stops in original order when shorter travel order increases backtrack ratio', () => {
+    const a = node('a', 540, 90, { latitude: 30.240852, longitude: 120.101379 });
+    const b = node('b', 610, 60, { latitude: 30.230963, longitude: 120.148931 });
+    const c = node('c', 680, 40, { latitude: 30.256657, longitude: 120.150008 });
+    const { after, proof } = solve([a, b, c], {
+      travelMinutes: {
+        a: { b: 14, c: 13 },
+        b: { c: 12, a: 15 },
+        c: { a: 14, b: 11 },
+      },
+    });
+    expect(proof.blockedCountAfter).toBe(0);
+    expect(proof.scoreDelta).toBeGreaterThan(0);
+    expect(proof.backtrackIndexAfter).toBeLessThanOrEqual(proof.backtrackIndexBefore);
+    expect(after.nodes.map(n => n.id)).toEqual(['a', 'b', 'c']);
+  });
 });

@@ -14,7 +14,24 @@ import { PlaceRequest, ProviderResult, roadMode, RouteEndpoint, RouteProviderRes
 const MAX_ADJACENT_PAIRS = 20;
 const MAX_CONCURRENCY = 3;
 const REQUEST_TIMEOUT_MS = 1_500;
+const QPS_LIMIT_STATUS = 120;
+const QPS_RETRY_DELAYS_MS = [350, 700, 1_100];
 const CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new Error('tencent_map_aborted'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('tencent_map_aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 const MIN_OPTIMIZATION_IMPROVEMENT_RATIO = 0.15;
 const MIN_OPTIMIZATION_DISTANCE_METERS = 1_000;
 const MIN_OPTIMIZATION_SAVINGS_MINUTES = 15;
@@ -375,6 +392,17 @@ export class TencentMapProvider {
     return task;
   }
 
+  private async fetchTencent<T extends { status?: number }>(url: string, signal?: AbortSignal): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      const payload = await fetchJsonWithTimeout<T>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
+      if (payload?.status !== QPS_LIMIT_STATUS || attempt >= QPS_RETRY_DELAYS_MS.length) {
+        return payload;
+      }
+      const jitter = Math.floor(Math.random() * 120);
+      await sleepWithSignal(QPS_RETRY_DELAYS_MS[attempt] + jitter, signal);
+    }
+  }
+
   private async fetchGeocode(
     query: string,
     region: string | undefined,
@@ -385,7 +413,7 @@ export class TencentMapProvider {
     const regionParam = region ? `&region=${encodeURIComponent(region)}` : '';
     const params = `${encodeURIComponent(query)}${regionParam}&key=${encodeURIComponent(apiKey)}`;
     const url = `https://apis.map.qq.com/ws/geocoder/v1/?address=${params}`;
-    const payload = await fetchJsonWithTimeout<TencentGeocoderResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal)
+    const payload = await this.fetchTencent<TencentGeocoderResponse>(url, signal)
       .catch(() => null);
     const latitude = payload?.result?.location?.lat;
     const longitude = payload?.result?.location?.lng;
@@ -400,9 +428,7 @@ export class TencentMapProvider {
     } else {
       // Bare POI names can fail address geocoding (348) even when suggestions have an exact match.
       const suggestionUrl = `https://apis.map.qq.com/ws/place/v1/suggestion/?keyword=${params}`;
-      const suggestions = await fetchJsonWithTimeout<TencentSuggestionResponse>(
-        suggestionUrl, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal,
-      );
+      const suggestions = await this.fetchTencent<TencentSuggestionResponse>(suggestionUrl, signal);
       value = firstSuggestion(suggestions, query);
     }
     try {
@@ -458,7 +484,7 @@ export class TencentMapProvider {
     const from = `${fromPoint.latitude},${fromPoint.longitude}`;
     const to = `${toPoint.latitude},${toPoint.longitude}`;
     const url = `https://apis.map.qq.com/ws/direction/v1/${mode}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&key=${encodeURIComponent(apiKey)}`;
-    const payload = await fetchJsonWithTimeout<TencentDirectionResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
+    const payload = await this.fetchTencent<TencentDirectionResponse>(url, signal);
     const route = firstDirection(payload);
     const cachedFact = {
       durationMinutes: route.durationMinutes,
@@ -562,7 +588,7 @@ export class TencentMapProvider {
       const to = `${toPoint.latitude},${toPoint.longitude}`;
       const waypointParam = waypoints.map(point => `${point.latitude},${point.longitude}`).join(';');
       const url = `https://apis.map.qq.com/ws/direction/v1/driving?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&waypoints=${encodeURIComponent(waypointParam)}&waypoint_order=1&key=${encodeURIComponent(apiKey)}`;
-      const payload = await fetchJsonWithTimeout<TencentDirectionResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
+      const payload = await this.fetchTencent<TencentDirectionResponse>(url, signal);
       const { order, durationMinutes, distanceMeters } = firstDirection(payload);
       const validOrder = Array.isArray(order)
         && order.length === waypoints.length
