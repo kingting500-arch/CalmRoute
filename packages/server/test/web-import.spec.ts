@@ -64,6 +64,34 @@ it('checks both place and quote, trusts only map coordinates and preserves the c
   expect(draft.create.mock.calls[0][0].data).toMatchObject({ userId: 'u', rawText: text, extracted: result.rows });
 });
 
+it('scopes every stop to the pasted city even when the model omits the heading', async () => {
+  const { service, cpa, map } = fixture();
+  const text = '杭州两日游\r\n09:00 灵隐寺\r\n12:00 西湖断桥残雪';
+  cpa.complete.mockResolvedValue({ text: JSON.stringify({ stops: [
+    { title: '灵隐寺', quote: '09:00 灵隐寺' },
+    { title: '西湖断桥残雪', quote: '12:00 西湖断桥残雪' },
+  ] }) });
+  const draft = await service.extractDraft('u', { text });
+  expect(draft.source).toBe('ai');
+  expect(map.getPlaces).toHaveBeenCalledWith([
+    { nodeId: '0', endpoint: { title: '灵隐寺' }, region: '杭州' },
+    { nodeId: '1', endpoint: { title: '西湖断桥残雪' }, region: '杭州' },
+  ], expect.any(AbortSignal));
+});
+
+it.each([
+  { text: '第一天\n09:00 成都大熊猫繁育研究基地\n12:00 宽窄巷子', region: '成都' },
+  { text: '上海路线\n09:00 南京东路\n12:00 东方明珠', region: '上海' },
+  { text: '09:00 灵隐寺\n12:00 西溪国家湿地公园', region: undefined },
+  { text: '杭州 → 上海\n12:00 人民广场', region: undefined },
+])('uses only an unambiguous city for rule-based imports of $text', async ({ text, region }) => {
+  const { service, map } = fixture(false);
+  const draft = await service.extract('u', { text });
+  expect(map.getPlaces.mock.calls[0][0]).toEqual(draft.rows.map((row, i) => ({
+    nodeId: String(i), endpoint: { title: row.title }, region,
+  })));
+});
+
 it.each(['missing', 'down', 'invalid', 'fake', 'quota'])('falls back to rules when AI is %s', async state => {
   const { service, cpa, budget, finish, map } = fixture(state !== 'missing');
   if (state === 'down') cpa.complete.mockRejectedValue(new Error('offline'));
@@ -99,7 +127,7 @@ it('checks draft ownership and expiry before creating a trip', async () => {
 });
 
 it('validates HTTP payloads and commits confirmed locks and overlaps for diagnosis without leaking paste text', async () => {
-  const { service, draft, trip } = fixture(false);
+  const { service, draft, trip, map } = fixture(false);
   const module = await Test.createTestingModule({
     controllers: [ImportController], providers: [{ provide: ImportService, useValue: service }],
   }).overrideGuard(JwtAuthGuard).useValue({
@@ -114,10 +142,14 @@ it('validates HTTP payloads and commits confirmed locks and overlaps for diagnos
   await app.init();
   try {
     const post = (path: string) => request(app.getHttpServer()).post('/api/import/' + path);
-    for (const bad of [{ text: 'a'.repeat(6001) }, { text: '   ' }, { text: '西湖', locale: 'fr' }]) {
+    for (const bad of [{ text: 'a'.repeat(6001) }, { text: '   ' }, { text: '西湖', locale: 'fr' }, { text: '西湖', destination: 1 }]) {
       await post('extract').send(bad).expect(400);
     }
     expect(draft.create).not.toHaveBeenCalled();
+    await post('extract').send({ text: '上海出发\n09:00 灵隐寺', destination: ' 杭州 ' }).expect(201);
+    expect(map.getPlaces.mock.calls[0][0]).toContainEqual(
+      expect.objectContaining({ region: '杭州', endpoint: { title: '灵隐寺' } }),
+    );
     const text = '09:00-11:00 西湖\n10:00-12:00 断桥\nD2 23:10-24:00 酒店';
     const { rows, draftId }: ImportDraft = (await post('extract').send({ text }).expect(201)).body;
     const commit = { draftId, startDate: '2026-12-10', destination: '杭州', rows };

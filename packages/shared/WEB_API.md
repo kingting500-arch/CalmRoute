@@ -23,7 +23,7 @@ const response = await fetch('/api/auth/guest', {
 | --- | --- |
 | `GET /api/demos?locale=en` | 公开返回 `DemoSummary[]`，使用其中的 slug 复制示例。 |
 | `POST /api/trips/from-demo/:slug` | 请求体可传 `locale`。返回 `DemoCloneResponse`，包含原行程和已核验的优化预览。示例通勤时间来自固定样例，无需再次请求优化。 |
-| `POST /api/import/extract` | 传 `ImportExtractRequest`，最多 6000 字符。返回 `ImportDraft`，提取结果有原文引用。提示用户核对时间估算和低置信度坐标。 |
+| `POST /api/import/extract` | 传 `ImportExtractRequest`，正文最多 6000 字符。可用 `destination` 指定查址城市，省略时从正文开头推断。返回 `ImportDraft`，提取结果有原文引用。提示用户核对时间估算和低置信度坐标。 |
 | `POST /api/import/commit` | 传 `ImportCommitRequest`，含草稿 ID、起始日期和确认后的行。天数从 1 开始，时段使用北京时间，`isLocked` 标记固定事项。允许重叠。草稿 24 小时有效，成功提交后消费。 |
 | `GET /api/shares/:token` | 公开返回 `ShareView`，含可分享的数据及最近的有效优化指标。 |
 | `POST /api/shares/:token/fork` | 返回 `ShareForkResponse`。复制品有独立节点 ID，排除私人备注、粘贴原文、精确坐标和原分享令牌。 |

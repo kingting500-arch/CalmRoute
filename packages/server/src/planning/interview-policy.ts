@@ -7,7 +7,7 @@ export const EMPTY_PROFILE: PlanningProfile = {
   destination: '', days: null, startDate: null, datesDecided: false, mood: null,
   transport: 'public', companions: 'couple', lateStart: true, notes: '',
 };
-const cities = ['杭州', '苏州', '上海', '北京', '成都', '南京', '西安', '厦门', '广州', '深圳', '重庆', '武汉', '长沙', '青岛', '天津', '宁波', '无锡', '扬州', '昆明', '大理', '丽江', '福州', '泉州', '济南', '郑州', '合肥', '南昌', '贵阳', '南宁', '海口', '三亚'];
+export const PLANNING_CITIES: readonly string[] = ['杭州', '苏州', '上海', '北京', '成都', '南京', '西安', '厦门', '广州', '深圳', '重庆', '武汉', '长沙', '青岛', '天津', '宁波', '无锡', '扬州', '昆明', '大理', '丽江', '福州', '泉州', '济南', '郑州', '合肥', '南昌', '贵阳', '南宁', '海口', '三亚'];
 
 function explicitlyCorrects(text: string, quote: string): boolean {
   const correction = /改成|改为|改去|改到|换成|换去|换到|这次|现在|重新|只(?:去|玩|留|待)/;
@@ -106,7 +106,7 @@ export function hasUnresolvedPlaceAvoidance(profile: PlanningProfile): boolean {
 
 /** Only obvious, user-supplied values; relative dates are never silently made concrete. */
 export function initialProfile(prompt = ''): PlanningProfile {
-  const found = cities.filter(city => prompt.includes(city));
+  const found = PLANNING_CITIES.filter(city => prompt.includes(city));
   const duration = prompt.match(/(?:^|[^\d一二三四五六七八九十两])([一二三两]|\d+)\s*[天日]/)?.[1];
   const parsedDays = duration ? ({ 一: 1, 二: 2, 两: 2, 三: 3 }[duration] || Number(duration)) : null;
   const days = parsedDays && parsedDays >= 1 && parsedDays <= 3 ? parsedDays : null;
@@ -160,7 +160,7 @@ export function answerProfile(profile: PlanningProfile, questionId: string, valu
   switch (questionId) {
     case 'destination': {
       const destination = value.trim().replace(/市$/, '');
-      if (!cities.includes(destination)) throw new BadRequestException('这座城市暂未开放智能规划，请使用手动创建。');
+      if (!PLANNING_CITIES.includes(destination)) throw new BadRequestException('这座城市暂未开放智能规划，请使用手动创建。');
       p.destination = destination; break;
     }
     case 'duration': if (![1, 2, 3].includes(Number(value))) throw new BadRequestException('请选择 1–3 天'); else p.days = Number(value); break;

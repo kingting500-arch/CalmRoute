@@ -11,6 +11,7 @@ import { serializeTrip, tripNodeOrderBy } from '../prisma/mappers';
 import { PrismaService } from '../prisma/prisma.service';
 import { CpaAdapter } from './cpa.adapter';
 import { parseImportModel, parseImportRules } from './import-parser';
+import { PLANNING_CITIES } from './interview-policy';
 import { PlanningBudget } from './quota-policy';
 
 const DAY_MS = 86_400_000;
@@ -20,6 +21,15 @@ const INSTRUCTIONS = [
   'dayIndex 从 1 开始。每个 quote 必须为原文中包含该站完整时段和地点的连续片段，title 必须是其中逐字引用的原名，不翻译、不补写。',
   'type 仅允许 ATTRACTION, DINING, TRANSPORT, ACCOMMODATION, FREE_TIME。不提供坐标，不推测原文未提及的地点。',
 ].join('\n');
+
+// Avoid treating street names like 南京东路 or a 北京时间 label as destinations.
+const CITY_PATTERN = new RegExp(`(?:${PLANNING_CITIES.join('|')})(?![东西南北中東]?路(?![线線])|大街|大道|时间|時間)`, 'g');
+
+function inferRegion(text: string): string | undefined {
+  const opening = text.trim().split(/[\r\n]+/, 8).join('\n');
+  const cities = new Set(opening.match(CITY_PATTERN));
+  return cities.size === 1 ? [...cities][0] : undefined;
+}
 
 @Injectable()
 export class ImportService {
@@ -50,12 +60,12 @@ export class ImportService {
     return rows;
   }
 
-  private async geocode(rows: ImportRow[]) {
+  private async geocode(rows: ImportRow[], region?: string) {
     // TencentMapProvider enforces its key check, caching and a 20-item request window.
     const signal = AbortSignal.timeout(8000);
     for (let offset = 0; offset < rows.length && !signal.aborted; offset += 20) {
       const requests = rows.slice(offset, offset + 20).map((row, i) => ({
-        nodeId: String(offset + i), endpoint: { title: row.title },
+        nodeId: String(offset + i), endpoint: { title: row.title }, region,
       }));
       try {
         const { facts, coverage } = await this.map.getPlaces(requests, signal);
@@ -81,7 +91,7 @@ export class ImportService {
     const source = verified.length ? 'ai' : 'rules';
     const rows = verified.length ? verified : parseImportRules(text);
     if (!rows.length) throw new BadRequestException('No stops found');
-    await this.geocode(rows);
+    await this.geocode(rows, dto.destination?.trim() || inferRegion(text));
     const expiresAt = new Date(Date.now() + DAY_MS);
     await this.db.importDraft.deleteMany({ where: { expiresAt: { lte: new Date() } } });
     const { id } = await this.db.importDraft.create({

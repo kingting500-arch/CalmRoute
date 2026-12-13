@@ -157,8 +157,68 @@ describe('external provider degradation', () => {
       expect.objectContaining({ nodeId: 'a', normalizedAddress: '上海市黄浦区外滩', latitude: 31.24, confidence: 'high' }),
       expect.objectContaining({ nodeId: 'b', normalizedAddress: '上海市黄浦区豫园', longitude: 121.5, confidence: 'high' }),
     ]));
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
     expect(fetchSpy.mock.calls.filter(call => String(call[0]).includes('/ws/geocoder/v1/'))).toHaveLength(2);
     expect(fetchSpy.mock.calls.some(call => String(call[0]).includes('/ws/direction/v1/walking'))).toBe(true);
+  });
+
+  it.each([
+    {
+      geocoder: { status: 348 }, region: undefined, title: '灵隐寺', address: '法云弄1号',
+      normalizedAddress: '杭州市西湖区法云弄1号', confidence: 'high',
+    },
+    {
+      geocoder: { status: 0, result: { location: { lat: 30.24 } } }, region: '杭州', title: '灵隐寺景区', address: '',
+      normalizedAddress: '杭州市西湖区灵隐寺景区', confidence: 'medium',
+    },
+  ])('falls back to Tencent suggestions and caches the first POI for geocoder $geocoder', async ({
+    geocoder, region, title, address, normalizedAddress, confidence,
+  }) => {
+    cache.get.mockResolvedValue(null);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected lookup'))
+      .mockResolvedValueOnce(Response.json(geocoder))
+      .mockResolvedValueOnce(Response.json({ status: 0, data: [
+        { title, city: '杭州市', district: '西湖区', address, location: { lat: 30.24, lng: 120.1 } },
+        { title: '灵隐寺停车场', location: { lat: 30.25, lng: 120.11 } },
+      ] }));
+    const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'test+key' }), cache as never);
+    const request = { nodeId: 'a', endpoint: { title: '灵隐寺' }, region };
+    const result = await provider.getPlaces([request]);
+    const expected = { latitude: 30.24, longitude: 120.1, normalizedAddress, confidence };
+    expect(result.facts).toEqual([{ ...expected, nodeId: 'a', query: '灵隐寺', source: 'tencent_map' }]);
+    expect(result.coverage.status).toBe('complete');
+    const params = { ...(region ? { region } : {}), key: 'test+key' };
+    expect(fetchSpy.mock.calls.map(([input]) => {
+      const url = new URL(String(input));
+      return [url.pathname, Object.fromEntries(url.searchParams)];
+    })).toEqual([
+      ['/ws/geocoder/v1/', { address: '灵隐寺', ...params }],
+      ['/ws/place/v1/suggestion/', { keyword: '灵隐寺', ...params }],
+    ]);
+    expect(cache.key).toHaveBeenCalledWith('tencent_map', 'geocode', { query: '灵隐寺', region });
+    expect(cache.put).toHaveBeenCalledTimes(1);
+    expect(cache.put).toHaveBeenCalledWith(expect.objectContaining({
+      requestType: 'geocode', cacheKey: cache.get.mock.calls[0][0], payload: expected,
+    }));
+    cache.get.mockResolvedValueOnce(cache.put.mock.calls[0][0].payload);
+    expect((await provider.getPlaces([request])).facts).toEqual(result.facts);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { status: 0, data: [] },
+    { status: 0, data: [{ location: { lat: 91, lng: 120.1 } }] },
+    { status: 347, data: [{ location: { lat: 30.24, lng: 120.1 } }] },
+  ])('does not cache failed or invalid suggestions (%j)', async suggestion => {
+    cache.get.mockResolvedValue(null);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ status: 347 }))
+      .mockResolvedValue(Response.json(suggestion));
+    const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'test-key' }), cache as never);
+    const result = await provider.getPlaces([{ nodeId: 'a', endpoint: { title: '灵隐寺' } }]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(result.facts).toEqual([]);
+    expect(result.coverage.status).toBe('unavailable');
+    expect(cache.put).not.toHaveBeenCalled();
   });
 
   it('uses Tencent waypoint ordering to emit a non-destructive reorder fact', async () => {

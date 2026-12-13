@@ -6,6 +6,8 @@ import type { Trip } from './trip';
 
 export interface ImportExtractRequest {
   text: string;
+  /** Optional city hint for geocoding the extracted stops. */
+  destination?: string;
   locale?: SupportedLocale;
 }
 

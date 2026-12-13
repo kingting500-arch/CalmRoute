@@ -61,6 +61,17 @@ interface TencentGeocoderResponse {
   };
 }
 
+interface TencentSuggestionResponse {
+  status?: number;
+  data?: Array<{
+    title?: string;
+    city?: string;
+    district?: string;
+    address?: string;
+    location?: { lat?: number; lng?: number };
+  }>;
+}
+
 interface GeocodeCacheValue {
   latitude: number;
   longitude: number;
@@ -139,6 +150,23 @@ function normalizedAddress(payload: TencentGeocoderResponse, fallback: string): 
     .filter((value): value is string => Boolean(value?.trim()))
     .join('');
   return joined || fallback;
+}
+
+function firstSuggestion(payload: TencentSuggestionResponse, query: string): GeocodeCacheValue {
+  const hit = payload.data?.[0];
+  const latitude = hit?.location?.lat;
+  const longitude = hit?.location?.lng;
+  if (payload.status !== 0 || !hit || !validCoordinate(latitude, longitude)) {
+    throw new Error('tencent_geocoder_invalid_response');
+  }
+  const title = hit.title?.trim();
+  const address = [hit.city?.trim(), hit.district?.trim(), hit.address?.trim() || title];
+  return {
+    latitude,
+    longitude: longitude!,
+    normalizedAddress: address.filter(Boolean).join('') || query,
+    confidence: title === query ? 'high' : 'medium',
+  };
 }
 
 @Injectable()
@@ -355,19 +383,28 @@ export class TencentMapProvider {
     signal?: AbortSignal,
   ): Promise<GeocodeCacheValue> {
     const regionParam = region ? `&region=${encodeURIComponent(region)}` : '';
-    const url = `https://apis.map.qq.com/ws/geocoder/v1/?address=${encodeURIComponent(query)}${regionParam}&key=${encodeURIComponent(apiKey)}`;
-    const payload = await fetchJsonWithTimeout<TencentGeocoderResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal);
-    const latitude = payload.result?.location?.lat;
-    const longitude = payload.result?.location?.lng;
-    if (payload.status !== 0 || !validCoordinate(latitude, longitude)) {
-      throw new Error('tencent_geocoder_invalid_response');
+    const params = `${encodeURIComponent(query)}${regionParam}&key=${encodeURIComponent(apiKey)}`;
+    const url = `https://apis.map.qq.com/ws/geocoder/v1/?address=${params}`;
+    const payload = await fetchJsonWithTimeout<TencentGeocoderResponse>(url, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal)
+      .catch(() => null);
+    const latitude = payload?.result?.location?.lat;
+    const longitude = payload?.result?.location?.lng;
+    let value: GeocodeCacheValue;
+    if (payload?.status === 0 && validCoordinate(latitude, longitude)) {
+      value = {
+        latitude,
+        longitude: longitude!,
+        normalizedAddress: normalizedAddress(payload, query),
+        confidence: confidenceForReliability(payload.result?.reliability),
+      };
+    } else {
+      // Bare POI names can fail address geocoding (348) even when suggestions have an exact match.
+      const suggestionUrl = `https://apis.map.qq.com/ws/place/v1/suggestion/?keyword=${params}`;
+      const suggestions = await fetchJsonWithTimeout<TencentSuggestionResponse>(
+        suggestionUrl, { method: 'GET' }, REQUEST_TIMEOUT_MS, signal,
+      );
+      value = firstSuggestion(suggestions, query);
     }
-    const value: GeocodeCacheValue = {
-      latitude,
-      longitude: longitude!,
-      normalizedAddress: normalizedAddress(payload, query),
-      confidence: confidenceForReliability(payload.result?.reliability),
-    };
     try {
       await this.cache.put({
         provider: 'tencent_map',

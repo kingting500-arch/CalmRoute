@@ -14,6 +14,7 @@ import { ImportService } from './import.service';
 
 class ExtractDto implements ImportExtractRequest {
   @IsString() @Matches(/\S/) @NotContains('\0') @MaxLength(6000) text!: string;
+  @IsOptional() @IsString() @NotContains('\0') @MaxLength(120) destination?: string;
   @IsOptional() @IsIn(SUPPORTED_LOCALES) locale?: SupportedLocale;
 }
 
