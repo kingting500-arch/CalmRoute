@@ -1,14 +1,15 @@
 import { ConfigService } from '@nestjs/config';
 import { describe, expect, it, vi } from 'vitest';
-import { assertQuotaAvailable, quotaDay, quotaSettings, quotaView } from '../src/planning/quota-policy';
+import { assertQuotaAvailable, PlanningBudget, queueDeadline, quotaDay, quotaSettings, quotaView } from '../src/planning/quota-policy';
 import { PlanningService } from '../src/planning/planning.service';
 import { EMPTY_PROFILE, initialProfile } from '../src/planning/interview-policy';
 
 const now = new Date('2026-10-11T03:00:00Z');
 function job(overrides: Record<string, unknown> = {}) {
-  return { id: 'job', userId: 'owner', sessionId: 'session', kind: 'generate', status: 'succeeded', attempts: 1, createdAt: now, deadline: new Date(now.getTime() + 75000), ...overrides };
+  return { id: 'job', userId: 'owner', sessionId: 'session', idempotencyKey: 'plan-key', kind: 'generate', status: 'succeeded', attempts: 1, createdAt: now, deadline: new Date(now.getTime() + 75000), ...overrides };
 }
 function store(rows: ReturnType<typeof job>[] = []) {
+  let slots: Record<string, unknown>[] = [];
   const matches = (row: Record<string, unknown>, where: Record<string, any>) => Object.entries(where).every(([key, filter]) => {
     if (key === 'OR') return filter.some((clause: any) => matches(row, clause));
     const value = row[key] as any;
@@ -16,6 +17,7 @@ function store(rows: ReturnType<typeof job>[] = []) {
       if (filter.in) return filter.in.includes(value);
       if (filter.gte !== undefined) return value >= filter.gte;
       if (filter.gt !== undefined) return value > filter.gt;
+      if (filter.lte !== undefined) return value <= filter.lte;
     }
     return value === filter;
   });
@@ -25,14 +27,29 @@ function store(rows: ReturnType<typeof job>[] = []) {
       const matching = rows.filter(row => matches(row, where));
       return [...new Set(matching.map(row => row.status))].map(status => ({ status, _count: { _all: matching.filter(row => row.status === status).length } }));
     }),
+  }, providerCache: {
+    count: vi.fn(async ({ where }: any) => slots.filter(slot => matches(slot, where)).length),
+    create: vi.fn(async ({ data }: any) => slots.push(data)),
+    updateMany: vi.fn(async ({ where, data }: any) => slots.filter(slot => matches(slot, where)).forEach(slot => Object.assign(slot, data))),
+    deleteMany: vi.fn(async ({ where }: any) => { slots = slots.filter(slot => !matches(slot, where)); }),
   } } as any;
 }
 
 describe('planning quota configuration and accounting', () => {
   it('requires explicit testing mode and ignores malformed limits', () => {
-    expect(quotaSettings(new ConfigService({}))).toMatchObject({ mode: 'standard', dailyGenerationLimit: 3, providerDailyLimit: 50, maxActivePerUser: 2, maxActiveGlobal: 20 });
-    expect(quotaSettings(new ConfigService({ PLANNING_QUOTA_MODE: 'test', PLANNING_DAILY_GENERATION_LIMIT: '-5', PLANNING_MAX_ACTIVE_PER_USER: 0 }))).toMatchObject({ mode: 'standard', dailyGenerationLimit: 3, maxActivePerUser: 2 });
+    expect(quotaSettings(new ConfigService({}))).toMatchObject({ mode: 'standard', dailyGenerationLimit: 8, providerDailyLimit: 1500, maxActivePerUser: 2, maxActiveGlobal: 20 });
+    expect(quotaSettings(new ConfigService({ PLANNING_QUOTA_MODE: 'test', PLANNING_DAILY_GENERATION_LIMIT: '-5', PLANNING_MAX_ACTIVE_PER_USER: 0 }))).toMatchObject({ mode: 'standard', dailyGenerationLimit: 8, maxActivePerUser: 2 });
     expect(quotaSettings(new ConfigService({ PLANNING_QUOTA_MODE: 'testing' }))).toMatchObject({ mode: 'testing', dailyGenerationLimit: null, providerDailyLimit: null });
+    expect(quotaSettings(new ConfigService({ AI_DAILY_CALL_BUDGET: '1200', PLANNING_PROVIDER_DAILY_LIMIT: '10' })).providerDailyLimit).toBe(1200);
+    expect(quotaSettings(new ConfigService({ AI_DAILY_CALL_BUDGET: '', PLANNING_PROVIDER_DAILY_LIMIT: '10' })).providerDailyLimit).toBe(10);
+  });
+  it('stores the queue deadline independently of the execution timeout', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now.getTime());
+    try {
+      expect(queueDeadline(new ConfigService()).getTime() - Date.now()).toBe(120_000);
+      expect(queueDeadline(new ConfigService({ PLANNING_QUEUE_TIMEOUT_MS: '15000' })).getTime() - Date.now()).toBe(60_000);
+      expect(queueDeadline(new ConfigService({ PLANNING_QUEUE_TIMEOUT_MS: '180000' })).getTime() - Date.now()).toBe(180_000);
+    } finally { clock.mockRestore(); }
   });
   it('uses China midnight instead of the host timezone or UTC midnight', () => {
     expect(quotaDay(new Date('2026-10-10T16:00:00Z'))).toEqual({ start: new Date('2026-10-10T16:00:00Z'), reset: new Date('2026-10-11T16:00:00Z') });
@@ -41,7 +58,7 @@ describe('planning quota configuration and accounting', () => {
   it('only spends successful generated plans and temporarily reserves live jobs', async () => {
     const rows = [job(), ...['failed', 'cancelled', 'expired', 'degraded'].map(status => job({ status })), job({ kind: 'interpret' }), job({ status: 'queued', attempts: 0 }), job({ status: 'running', deadline: new Date(now.getTime() - 1) }), job({ createdAt: new Date('2026-10-09T00:00:00Z') }), job({ userId: 'someone-else' })];
     const view = await quotaView(store(rows), 'owner', quotaSettings(new ConfigService({})), now);
-    expect(view).toEqual({ mode: 'standard', dailyLimit: 3, used: 1, reserved: 1, remaining: 1, resetsAt: '2026-10-11T16:00:00.000Z' });
+    expect(view).toEqual({ mode: 'standard', dailyLimit: 8, used: 1, reserved: 1, remaining: 6, resetsAt: '2026-10-11T16:00:00.000Z' });
   });
   it('permits extensive testing without an invisible daily interpretation or global 50-job cap', async () => {
     const rows = Array.from({ length: 300 }, (_, index) => job({ kind: index % 2 ? 'interpret' : 'generate' }));
@@ -61,29 +78,76 @@ describe('planning quota configuration and accounting', () => {
   });
   it('does not charge interview questions against successful-plan quota', async () => {
     const settings = quotaSettings(new ConfigService({}));
-    const rows = [job(), job(), job()];
-    await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).rejects.toThrow('3 份 AI 方案');
+    const rows = Array.from({ length: 8 }, () => job());
+    await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).rejects.toThrow('8 份 AI 方案');
     await expect(assertQuotaAvailable(store(rows), 'owner', 'interpret', settings, true, now)).resolves.toBeUndefined();
+    await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, false, now)).resolves.toBeUndefined();
   });
   it('explains a temporary reservation instead of claiming the day quota is permanently spent', async () => {
-    const settings = quotaSettings(new ConfigService({}));
+    const settings = quotaSettings(new ConfigService({ PLANNING_DAILY_GENERATION_LIMIT: '3' }));
     const rows = [job(), job(), job({ status: 'running' })];
     await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).rejects.toThrow('正在进行的规划预留');
     rows[2].status = 'cancelled';
     expect(await quotaView(store(rows), 'owner', settings, now)).toMatchObject({ used: 2, reserved: 0, remaining: 1 });
     await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).resolves.toBeUndefined();
   });
-  it('counts actual failed provider attempts in the separate cost budget, and frees cancelled unattempted requests', async () => {
+  it('reserves live attempts and releases failed, cancelled, expired and demo slots', async () => {
     const settings = quotaSettings(new ConfigService({ PLANNING_QUOTA_MODE: 'testing', PLANNING_PROVIDER_DAILY_LIMIT: '2' }));
-    const rows = [job({ status: 'failed' }), job({ kind: 'interpret', status: 'cancelled', attempts: 0 }), job({ userId: 'other', status: 'queued', attempts: 0 })];
+    const rows = [job(), job({ kind: 'interpret', status: 'cancelled' }), job({ userId: 'other', status: 'queued', attempts: 0 }),
+      job({ kind: 'demo' }), job({ attempts: 0 }), ...['failed', 'expired', 'degraded'].map(status => job({ status }))];
     await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).rejects.toThrow('服务调用预算');
-    rows[2].status = 'cancelled';
+    rows[2].status = 'running';
+    rows[2].attempts = 1;
+    await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).rejects.toThrow('服务调用预算');
+    rows[2].status = 'failed';
     await expect(assertQuotaAvailable(store(rows), 'owner', 'generate', settings, true, now)).resolves.toBeUndefined();
+    expect(await quotaView(store(rows), 'owner', settings, now)).toMatchObject({ used: 1, reserved: 0 });
+  });
+});
+
+describe('shared AI call budget', () => {
+  const config = new ConfigService({ AI_DAILY_CALL_BUDGET: '1' });
+  function setup(rows: ReturnType<typeof job>[] = []) {
+    const tx = { ...store(rows), $executeRaw: vi.fn() };
+    const db = { ...tx, $transaction: vi.fn(async (callback: any) => callback(tx)) };
+    return { db, budget: new PlanningBudget(db, config) };
+  }
+  it('serializes standalone reservations with queued jobs and releases only uncommitted slots', async () => {
+    const { db, budget } = setup();
+    const reserveJob = () => assertQuotaAvailable(db, 'owner', 'interpret', quotaSettings(config), true);
+    const finish = await budget.reserve();
+    expect(db.$executeRaw).toHaveBeenCalledOnce();
+    await expect(reserveJob()).rejects.toThrow('服务调用预算');
+    await finish(false);
+    await expect(reserveJob()).resolves.toBeUndefined();
+    const finishAgain = await budget.reserve();
+    await finishAgain(true);
+    await finishAgain(false);
+    await expect(reserveJob()).rejects.toThrow('服务调用预算');
+    expect(db.providerCache.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { requestType: 'succeeded', expiresAt: quotaDay().reset } }));
+  });
+  it('rejects standalone calls at the job budget without reserving or storing prompts', async () => {
+    const { db, budget } = setup([job({ createdAt: new Date() })]);
+    await expect(budget.reserve()).rejects.toMatchObject({ code: 'PLANNING_PROVIDER_BUDGET' });
+    expect(db.providerCache.create).not.toHaveBeenCalled();
+  });
+  it('recovers abandoned standalone reservations and resets successful calls at China midnight', async () => {
+    vi.useFakeTimers({ now });
+    try {
+      const { budget } = setup();
+      await budget.reserve();
+      await expect(budget.reserve()).rejects.toThrow('服务调用预算');
+      vi.advanceTimersByTime(300_001);
+      await (await budget.reserve())(true);
+      await expect(budget.reserve()).rejects.toThrow('服务调用预算');
+      vi.setSystemTime(quotaDay(now).reset);
+      await expect(budget.reserve()).resolves.toBeTypeOf('function');
+    } finally { vi.useRealTimers(); }
   });
 });
 
 describe('generation quota reservations and retry identity', () => {
-  function setup(mode = 'standard', consumed = 3, profileOverrides: Record<string, unknown> = {}) {
+  function setup(mode = 'standard', consumed = 8, profileOverrides: Record<string, unknown> = {}) {
     const profile = { ...EMPTY_PROFILE, destination: '杭州', days: 1, datesDecided: true, mood: 'slow', constraintsReviewed: true, ...profileOverrides };
     const session = { id: 'session', userId: 'owner', version: 1, profile, adoptedTripId: null, jobs: [] };
     const rows = Array.from({ length: consumed }, () => job({ createdAt: new Date() }));
@@ -110,7 +174,7 @@ describe('generation quota reservations and retry identity', () => {
   });
   it('rejects a new operation at the standard limit without creating another reservation', async () => {
     const { service, tx, request } = setup();
-    await expect(service.generate('session', 'owner', request)).rejects.toThrow('3 份 AI 方案');
+    await expect(service.generate('session', 'owner', request)).rejects.toThrow('8 份 AI 方案');
     expect(tx.planningJob.create).not.toHaveBeenCalled();
   });
   it('replays the same idempotency key after a lost response, before checking quota', async () => {
@@ -181,7 +245,7 @@ describe('interpretation admission and transparent unavailability', () => {
     const { queue, rows } = setup({}, false);
     await queue();
     expect(rows[0]).toMatchObject({ kind: 'interpret', status: 'failed', errorCode: 'CPA_NOT_CONFIGURED', attempts: 0, inputVersion: 1 });
-    expect(await quotaView(store(rows), 'owner', quotaSettings(new ConfigService({})))).toMatchObject({ used: 0, reserved: 0, remaining: 3 });
+    expect(await quotaView(store(rows), 'owner', quotaSettings(new ConfigService({})))).toMatchObject({ used: 0, reserved: 0, remaining: 8 });
   });
   it('preserves text while exposing a busy worker rather than silently skipping understanding', async () => {
     const { queue, rows } = setup({ PLANNING_QUOTA_MODE: 'testing' }, true, [job({ status: 'running', deadline: new Date(Date.now() + 75000) }), job({ kind: 'interpret', status: 'running', deadline: new Date(Date.now() + 75000) })]);
@@ -196,7 +260,7 @@ describe('interpretation admission and transparent unavailability', () => {
     expect(tx.planningJob.upsert).toHaveBeenCalledOnce();
   });
   it('makes a cost-budget failure readable without making a paid request', async () => {
-    const { queue, rows } = setup({ PLANNING_QUOTA_MODE: 'testing', PLANNING_PROVIDER_DAILY_LIMIT: '1' }, true, [job({ status: 'failed', createdAt: new Date() })]);
+    const { queue, rows } = setup({ PLANNING_QUOTA_MODE: 'testing', PLANNING_PROVIDER_DAILY_LIMIT: '1' }, true, [job({ status: 'succeeded', createdAt: new Date() })]);
     await queue();
     expect(rows[1]).toMatchObject({ status: 'failed', errorCode: 'INTERPRET_BUDGET', attempts: 0 });
   });

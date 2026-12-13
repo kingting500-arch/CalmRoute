@@ -1,22 +1,42 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TripNode } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { jsonObject, tripNodeOrderBy } from '../prisma/mappers';
+import type { TripWithNodes } from '../analysis/analysis.service';
 import { json } from './planning.service';
-import { NodeType } from '@huaixu/shared';
+import { CalmProof, NodeType, TripSnapshot } from '@huaixu/shared';
 import { CandidateService } from './candidate.service';
 import { TencentMapProvider } from '../insights/providers/tencent-map.provider';
 import type { RouteRequest } from '../insights/providers/types';
 import { EMPTY_PROFILE } from './interview-policy';
-import { AdjustmentAction, understandAdjustment } from './adjustment-policy';
+import { AdjustmentAction, matchAdjustment } from './adjustment-policy';
+import { OptimizerService, ScheduleContext } from './optimizer.service';
+import { decodeOps, Locale, modelContext, optimizeInstructions } from './optimizer-model';
+import { dayKey, isLocked } from './schedule-utils';
+import { solverCandidate } from './solver';
 
-type NodeState = { title: string; type: string; location: string; latitude: number | null; longitude: number | null; startTime: string; endTime: string; notes: string; metadata: Prisma.JsonValue };
+type NodeState = { title: string; type: string; location: string; latitude: number | null; longitude: number | null; startTime: string; endTime: string; notes: string; metadata: Prisma.JsonValue; sortOrder?: number };
 export interface NodeChange { nodeId: string; before: NodeState; after: NodeState; }
-const state = (node: TripNode): NodeState => ({ title: node.title, type: node.type, location: node.location, latitude: node.latitude, longitude: node.longitude, startTime: node.startTime.toISOString(), endTime: node.endTime.toISOString(), notes: node.notes, metadata: node.metadata });
-const meta = (node: TripNode) => (node.metadata || {}) as Record<string, unknown>;
+const state = (node: TripNode): NodeState => ({ title: node.title, type: node.type, location: node.location, latitude: node.latitude, longitude: node.longitude, startTime: node.startTime.toISOString(), endTime: node.endTime.toISOString(), notes: node.notes, metadata: node.metadata, sortOrder: node.sortOrder });
+const meta = (node: TripNode) => jsonObject(node.metadata);
+const fixed = (node: TripNode) => isLocked({ ...node, metadata: meta(node) });
+
+interface PreviewInfo {
+  source: 'llm_verified' | 'solver' | 'rules' | 'tencent_map';
+  proof?: CalmProof;
+  providerStatus?: string;
+  aiDegradedReason?: string;
+  model?: string;
+}
+interface PreviewInput {
+  action: AdjustmentAction; selectedDate?: string; nodeId?: string; text?: string; locale?: Locale; result?: PreviewInfo;
+}
+const sameInput = (a: PreviewInput, b: PreviewInput) => a.action === b.action && a.selectedDate === b.selectedDate
+  && a.nodeId === b.nodeId && a.text === b.text && (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN');
 
 export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'rest_afternoon', timeZone: string, selectedDate?: string): NodeChange[] {
   const day = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-  const mutable = nodes.filter(node => (!selectedDate || day(node.startTime) === selectedDate) && !meta(node).locked && !['done', 'skipped'].includes(String(meta(node).executionStatus)));
+  const mutable = nodes.filter(node => (!selectedDate || day(node.startTime) === selectedDate) && !fixed(node));
   const changes: NodeChange[] = [];
   if (action === 'later') {
     for (const node of mutable) {
@@ -46,39 +66,153 @@ export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'r
 
 @Injectable()
 export class AdjustmentService {
-  constructor(private readonly db: PrismaService, private readonly candidates: CandidateService, private readonly map: TencentMapProvider) {}
+  private readonly pending = new Map<string, {
+    input: PreviewInput; revision: number; task: ReturnType<AdjustmentService['preview']>;
+  }>();
+  constructor(private readonly db: PrismaService, private readonly candidates: CandidateService,
+    private readonly map: TencentMapProvider, private readonly optimizer: OptimizerService) {}
   private async owned(id: string, userId: string) {
-    const trip = await this.db.trip.findFirst({ where: { id, userId }, include: { nodes: { orderBy: [{ startTime: 'asc' }, { sortOrder: 'asc' }] } } });
+    const trip = await this.db.trip.findFirst({ where: { id, userId }, include: { nodes: { orderBy: tripNodeOrderBy() } } });
     if (!trip) throw new NotFoundException('找不到这份行程');
     return trip;
   }
   private view(change: { id: string; sourceRevision: number; resultRevision: number | null; changes: Prisma.JsonValue; before: Prisma.JsonValue }) {
-    return { id: change.id, expectedRevision: change.sourceRevision, resultRevision: change.resultRevision, changes: change.changes as unknown as NodeChange[], source: (change.before as { action?: string })?.action === 'replace' ? 'tencent_map' : 'rules' };
+    const input = change.before as unknown as PreviewInput;
+    const info = input.result ?? { source: input.action === 'replace' ? 'tencent_map' : 'rules' };
+    return { id: change.id, expectedRevision: change.sourceRevision, resultRevision: change.resultRevision, changes: change.changes as unknown as NodeChange[], ...info };
   }
-  async propose(tripId: string, userId: string, revision: number, action: AdjustmentAction, key: string, selectedDate?: string, nodeId?: string, text?: string) {
+  async propose(tripId: string, userId: string, revision: number, action: AdjustmentAction, key: string,
+    selectedDate?: string, nodeId?: string, text?: string, locale: Locale = 'zh-CN') {
+    const input: PreviewInput = { action, selectedDate, nodeId, text, locale };
+    // Coalesce retries in this API process while the model is still streaming.
+    // Persisted replays continue to use the database's trip/key constraint.
+    const request = JSON.stringify([userId, tripId, key]);
+    const active = this.pending.get(request);
+    if (active) {
+      if (revision !== active.revision || !sameInput(active.input, input)) throw new ConflictException('此请求已用于不同调整');
+      return active.task;
+    }
+    const task = this.preview(tripId, userId, revision, key, input);
+    this.pending.set(request, { input, revision, task });
+    try { return await task; } finally { this.pending.delete(request); }
+  }
+
+  private async preview(tripId: string, userId: string, revision: number, key: string, input: PreviewInput) {
     const trip = await this.owned(tripId, userId);
+    const { action, selectedDate, nodeId, text, locale = 'zh-CN' } = input;
     const existing = await this.db.tripChange.findUnique({ where: { tripId_idempotencyKey: { tripId, idempotencyKey: key } } });
     if (existing) {
-      const input = existing.before as { action?: string; selectedDate?: string; nodeId?: string; text?: string };
-      if (existing.sourceRevision !== revision || input.action !== action || input.selectedDate !== selectedDate || input.nodeId !== nodeId || input.text !== text) throw new ConflictException('此请求已用于不同调整');
+      if (existing.sourceRevision !== revision || !sameInput(existing.before as unknown as PreviewInput, input)) throw new ConflictException('此请求已用于不同调整');
       return this.view(existing);
     }
     if (trip.revision !== revision) throw new ConflictException('行程已变化，请先重新加载');
-    const command = action === 'text' ? understandAdjustment(text || '', trip.startDate, trip.endDate, selectedDate) : { action, selectedDate };
-    const changes = command.action === 'replace' ? await this.replace(trip, nodeId, selectedDate) : proposeChanges(trip.nodes, command.action as 'later' | 'relax' | 'rest_afternoon', trip.timeZone, command.selectedDate);
-    const input = json({ action, selectedDate, nodeId, text });
-    const change = await this.db.tripChange.upsert({ where: { tripId_idempotencyKey: { tripId, idempotencyKey: key } }, create: { tripId, idempotencyKey: key, sourceRevision: revision, changes: json(changes), before: input }, update: {} });
-    if (change.sourceRevision !== revision || JSON.stringify(change.before) !== JSON.stringify(input)) {
-      // PostgreSQL JSONB key order is not insertion order.
-      const previous = change.before as Record<string, unknown>;
-      if (change.sourceRevision !== revision || Object.entries(input as Record<string, unknown>).some(([name, value]) => previous[name] !== value) || Object.keys(previous).length !== Object.keys(input).length) throw new ConflictException('此请求已用于不同调整');
-    }
+    const { changes, result } = action === 'replace'
+      ? { changes: await this.replace(trip, nodeId, selectedDate), result: { source: 'tencent_map' } }
+      : await this.adjust(trip, action, text?.trim() ?? '', selectedDate, locale);
+    const change = await this.db.tripChange.upsert({
+      where: { tripId_idempotencyKey: { tripId, idempotencyKey: key } },
+      create: { tripId, idempotencyKey: key, sourceRevision: revision, changes: json(changes), before: json({ ...input, result }) }, update: {},
+    });
+    if (change.sourceRevision !== revision || !sameInput(change.before as unknown as PreviewInput, input)) throw new ConflictException('此请求已用于不同调整');
     return this.view(change);
   }
+
+  // Verify exactly the fields TripChange can persist. A proposal must not
+  // silently lose an operation (for example moving a visit into backup).
+  private checkChanges(context: ScheduleContext, changes: NodeChange[], source: PreviewInfo['source']) {
+    const { before } = context;
+    const pending = new Map(changes.map(change => [change.nodeId, change.after]));
+    if (!pending.size || pending.size !== changes.length) return null;
+    const nodes = before.nodes.map(node => {
+      const after = pending.get(node.id);
+      if (!after || isLocked(node)) return node;
+      pending.delete(node.id);
+      return { ...node, ...after, type: after.type as NodeType, metadata: jsonObject(after.metadata) };
+    });
+    if (pending.size) return null;
+    return this.optimizer.verify(context, { ...before, nodes }, source === 'llm_verified' ? source : 'solver');
+  }
+
+  private diff(trip: TripWithNodes, candidate: TripSnapshot, date?: string) {
+    if (candidate.nodes.length !== trip.nodes.length) return [];
+    const changes: NodeChange[] = [];
+    for (const previous of trip.nodes) {
+      const node = candidate.nodes.find(item => item.id === previous.id);
+      if (!node) return [];
+      const before = state(previous);
+      const after: NodeState = {
+        title: node.title, type: node.type, location: node.location, latitude: node.latitude ?? null,
+        longitude: node.longitude ?? null, startTime: new Date(node.startTime).toISOString(),
+        endTime: new Date(node.endTime).toISOString(), notes: node.notes, metadata: node.metadata as Prisma.JsonObject,
+        sortOrder: node.sortOrder,
+      };
+      if (JSON.stringify({ ...before, metadata: meta(previous) }) === JSON.stringify(after)) continue;
+      if (date && dayKey(before.startTime, trip.timeZone) !== date) return [];
+      changes.push({ nodeId: previous.id, before, after });
+    }
+    return changes;
+  }
+
+  private async adjust(trip: TripWithNodes, action: Exclude<AdjustmentAction, 'replace'>, text: string,
+    selectedDate: string | undefined, locale: Locale): Promise<{ changes: NodeChange[]; result: PreviewInfo }> {
+    if (action === 'text' && !text) throw new BadRequestException('请说明想怎样调整行程');
+    const command = action === 'text' ? matchAdjustment(text, trip.startDate, trip.endDate, selectedDate) : { action, selectedDate };
+    const date = command?.selectedDate ?? selectedDate;
+    const context = await this.optimizer.prepare(trip);
+    const { before, baseline, facts } = context;
+    const rules = (intent: NonNullable<typeof command>['action'], target?: string) =>
+      proposeChanges(trip.nodes, intent, trip.timeZone, target);
+    let info: Omit<PreviewInfo, 'source'> = {};
+    if (action === 'text') {
+      const instructions = optimizeInstructions + ' Interpret the adjustment request only. For delaying departure one hour, '
+        + 'reducing attractions, or resting in the afternoon, return {"action":"later|relax|rest_afternoon","selectedDate":"YYYY-MM-DD"} '
+        + 'instead of ops. Use ops for other explicit time or sequence edits. Never infer an ambiguous change. Return {} if unclear.';
+      const proposal = await this.optimizer.suggest(context, 'light', instructions,
+        { ...modelContext(before, facts, baseline.pitfalls, [], locale), text, selectedDate: date }, payload => {
+          const target = payload.selectedDate ?? date;
+          if (target !== undefined && (typeof target !== 'string' || (date && target !== date)
+            || target < before.startDate || target > before.endDate)) return null;
+          let changes: NodeChange[];
+          if (payload.ops !== undefined) {
+            const verified = this.optimizer.verifyOps(context, decodeOps(before, payload.ops), 'llm_verified');
+            if (!verified) return null;
+            changes = this.diff(trip, verified.candidate, target);
+            if (command && JSON.stringify(changes) !== JSON.stringify(rules(command.action, date))) return null;
+          } else {
+            const intent = payload.action;
+            if (intent !== 'later' && intent !== 'relax' && intent !== 'rest_afternoon') return null;
+            if (command && (intent !== command.action || date !== target)) return null;
+            changes = rules(intent, target);
+          }
+          const checked = this.checkChanges(context, changes, 'llm_verified');
+          return checked && { changes, proof: checked.proof };
+        });
+      if (proposal.value) return {
+        changes: proposal.value.changes, result: { source: 'llm_verified', proof: proposal.value.proof, ...proposal.info },
+      };
+      info = proposal.info;
+    }
+
+    if (command) {
+      const changes = rules(command.action, date);
+      const checked = this.checkChanges(context, changes, 'rules');
+      if (checked) return { changes, result: { source: 'rules', ...info } };
+    } else if (/^(?:优化路线|優化路線|减少折返|少走回头路|optimi[sz]e (?:my )?route)[！。.!]?$/i.test(text)) {
+      const scoped = date ? { ...before, nodes: before.nodes.filter(n => dayKey(n.startTime, before.timeZone) === date) } : before;
+      const verified = this.optimizer.verifyOps(context, solverCandidate(scoped, facts), 'solver');
+      if (verified && (verified.proof.scoreDelta > 0 || verified.proof.commuteMinutesSaved > 0)) {
+        const changes = this.diff(trip, verified.candidate, date);
+        const checked = this.checkChanges(context, changes, 'solver');
+        if (checked) return { changes, result: { source: 'solver', proof: checked.proof, ...info } };
+      }
+    }
+    throw new BadRequestException({ message: '未找到符合要求且不影响固定安排和舒适度的调整，原行程保持不变。', ...info });
+  }
+
   private async replace(trip: Awaited<ReturnType<AdjustmentService['owned']>>, nodeId?: string, selectedDate?: string): Promise<NodeChange[]> {
     const index = trip.nodes.findIndex(node => node.id === nodeId), node = trip.nodes[index];
     const date = (value: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: trip.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
-    if (!node || node.type !== NodeType.ATTRACTION || meta(node).locked || ['done', 'skipped'].includes(String(meta(node).executionStatus)) || (selectedDate && date(node.startTime) !== selectedDate)) throw new BadRequestException('请选择当天尚未完成、未固定的景点');
+    if (!node || node.type !== NodeType.ATTRACTION || fixed(node) || (selectedDate && date(node.startTime) !== selectedDate)) throw new BadRequestException('请选择当天尚未完成、未固定的景点');
     if (node.latitude === null || node.longitude === null) throw new BadRequestException('这个地点缺少坐标，请先在节点编辑中选定地图位置');
     const signal = AbortSignal.timeout(6500);
     const pool = await this.candidates.search({ ...EMPTY_PROFILE, destination: trip.destination.replace(/市$/, ''), mood: 'slow', days: 1 }, signal);
@@ -106,11 +240,25 @@ export class AdjustmentService {
     const changes: NodeChange[] = [{ nodeId: node.id, before, after: { ...before, title: place.title, location: place.address, latitude: place.latitude, longitude: place.longitude, notes: '附近地点替换；活动时段不变。营业和预约要求仍需确认。', metadata: { ...meta(node), source: 'tencent_map', placeId: place.id, checkedAt: place.checkedAt } as Prisma.JsonValue } }];
     // Keep the visible transfer label in sync with its new destination.
     const transfer = sameDay.slice(0, position).reverse().find(n => n.type === NodeType.TRANSPORT && n.title === `前往${node.title}`);
-    if (transfer && !meta(transfer).locked && !['done', 'skipped'].includes(String(meta(transfer).executionStatus))) changes.push({ nodeId: transfer.id, before: state(transfer), after: { ...state(transfer), title: `前往${place.title}`, notes: '替换地点后重新检查了交通估算，另留 10 分钟余地；以实时导航为准。' } });
+    if (transfer && !fixed(transfer)) changes.push({ nodeId: transfer.id, before: state(transfer), after: { ...state(transfer), title: `前往${place.title}`, notes: '替换地点后重新检查了交通估算，另留 10 分钟余地；以实时导航为准。' } });
     return changes;
   }
   async apply(tripId: string, changeId: string, userId: string, expectedRevision: number) {
-    await this.owned(tripId, userId);
+    const trip = await this.owned(tripId, userId);
+    const preview = await this.db.tripChange.findFirst({ where: { id: changeId, tripId } });
+    if (!preview) throw new NotFoundException('找不到这份调整');
+    if (preview.undoneAt) throw new ConflictException('此调整已撤销');
+    if (preview.resultRevision) return this.view(preview);
+    if (preview.sourceRevision !== expectedRevision || trip.revision !== expectedRevision) throw new ConflictException('预览已过期，请重新生成');
+    const view = this.view(preview);
+    if (view.source !== 'tencent_map') {
+      // Recheck the exact preview against fresh facts without a second AI call.
+      // External requests finish before the revision-fenced write transaction.
+      const context = await this.optimizer.prepare(trip);
+      if (!this.checkChanges(context, view.changes, view.source)) throw new ConflictException('行程条件已变化，请重新生成调整');
+    } else if (view.changes.some(item => !trip.nodes.some(node => node.id === item.nodeId && !fixed(node)))) {
+      throw new ConflictException('固定安排不能替换');
+    }
     return this.db.$transaction(async tx => {
       const change = await tx.tripChange.findFirst({ where: { id: changeId, tripId } });
       if (!change) throw new NotFoundException('找不到这份调整');

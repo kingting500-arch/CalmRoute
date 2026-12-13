@@ -11,7 +11,7 @@ import { AdoptDto, AnswerDto, CreateSessionDto, GenerateDto, FeedbackDto } from 
 import { assertDraft } from './scheduler';
 import { materializeDraft } from './materialize';
 import { CpaAdapter } from './cpa.adapter';
-import { assertQuotaAvailable, PlanningQuotaError, quotaSettings, quotaView } from './quota-policy';
+import { assertQuotaAvailable, PlanningQuotaError, queueDeadline, quotaSettings, quotaView } from './quota-policy';
 
 export const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const active = ['queued', 'running'];
@@ -22,8 +22,15 @@ export class PlanningService {
 
   private quota(userId: string) { return quotaView(this.prisma, userId, quotaSettings(this.config)); }
 
-  private jobView(job: PlanningJob): PlanningJobView {
-    return { id: job.id, sessionId: job.sessionId, kind: job.kind, inputVersion: job.inputVersion, status: job.status as PlanningJobView['status'], stage: job.stage, errorCode: job.errorCode, deadline: job.deadline.toISOString() };
+  private jobView(job: PlanningJob) {
+    const view: PlanningJobView = { id: job.id, sessionId: job.sessionId, kind: job.kind, inputVersion: job.inputVersion, status: job.status as PlanningJobView['status'], stage: job.stage, errorCode: job.errorCode, deadline: job.deadline.toISOString() };
+    if (active.includes(job.status)) return view;
+    const usage = job.usage as { providerStatus?: string; aiDegradedReason?: string } | null;
+    const aborted = job.status === 'expired' || job.status === 'cancelled';
+    const providerStatus = aborted ? 'aborted' : usage?.providerStatus ?? (job.status === 'succeeded' ? 'available'
+      : job.errorCode === 'CPA_NOT_CONFIGURED' ? 'unconfigured' : 'unavailable');
+    const aiDegradedReason = job.errorCode || usage?.aiDegradedReason || (aborted ? 'CANCELLED' : undefined);
+    return { ...view, providerStatus, ...(aiDegradedReason ? { aiDegradedReason } : {}), ...(job.model ? { model: job.model } : {}) };
   }
   view(session: PlanningSession & { jobs?: PlanningJob[] }, quota?: PlanningQuotaView): PlanningSessionView {
     const profile = session.profile as unknown as PlanningProfile;
@@ -81,7 +88,7 @@ export class PlanningService {
         }
       }
       const inputHash = createHash('sha256').update(JSON.stringify(session.profile)).digest('hex');
-      await tx.planningJob.upsert({ where: { userId_kind_idempotencyKey: { userId: session.userId, kind: 'interpret', idempotencyKey } }, update: {}, create: { sessionId: session.id, userId: session.userId, kind: 'interpret', idempotencyKey, inputHash, inputVersion: session.version, input: session.profile as Prisma.InputJsonValue, stage: unavailable ? 'understanding_unavailable' : 'understanding', status: unavailable ? 'failed' : 'queued', errorCode: unavailable, deadline: new Date(Date.now() + 45_000) } });
+      await tx.planningJob.upsert({ where: { userId_kind_idempotencyKey: { userId: session.userId, kind: 'interpret', idempotencyKey } }, update: {}, create: { sessionId: session.id, userId: session.userId, kind: 'interpret', idempotencyKey, inputHash, inputVersion: session.version, input: session.profile as Prisma.InputJsonValue, stage: unavailable ? 'understanding_unavailable' : 'understanding', status: unavailable ? 'failed' : 'queued', errorCode: unavailable, deadline: queueDeadline(this.config) } });
     });
   }
   async get(id: string, userId: string) {
@@ -117,7 +124,7 @@ export class PlanningService {
     const session = await this.owned(id, userId);
     const profile = session.profile as unknown as PlanningProfile;
     if (session.version !== dto.expectedVersion || session.adoptedTripId) throw new ConflictException('草案已变化，请重新加载');
-    if (session.jobs.some(job => job.kind === 'interpret' && active.includes(job.status))) throw new ConflictException('正在理解刚才的回答，请稍等片刻');
+    if (session.jobs.some(job => job.kind === 'interpret' && active.includes(job.status) && job.deadline > new Date())) throw new ConflictException('正在理解刚才的回答，请稍等片刻');
     if (nextQuestion(profile)) throw new BadRequestException('先补充必要的旅行信息');
     // Every negative place clause must be explicitly represented and filtered;
     // unsupported accessibility/diet restrictions still need manual planning.
@@ -132,16 +139,18 @@ export class PlanningService {
       if (!current) throw new ConflictException('回答已更新，请重新生成');
       const existing = await tx.planningJob.findUnique({ where: { userId_kind_idempotencyKey: { userId, kind: 'generate', idempotencyKey: dto.idempotencyKey } } });
       if (existing) { if (existing.inputHash !== inputHash) throw new ConflictException('请求标识已用于不同回答'); return existing; }
-      const duplicate = await tx.planningJob.findFirst({ where: { userId, sessionId: id, inputHash, status: { in: active } } });
+      const duplicate = await tx.planningJob.findFirst({ where: { userId, sessionId: id, inputHash, status: { in: active }, deadline: { gt: new Date() } } });
       if (duplicate) return duplicate;
       await assertQuotaAvailable(tx, userId, 'generate', quotaSettings(this.config), this.cpa.configured);
-      return tx.planningJob.create({ data: { userId, sessionId: id, kind: 'generate', idempotencyKey: dto.idempotencyKey, inputHash, inputVersion: session.version, input: json(profile), deadline: new Date(Date.now() + 75_000) } });
+      return tx.planningJob.create({ data: { userId, sessionId: id, kind: 'generate', idempotencyKey: dto.idempotencyKey, inputHash, inputVersion: session.version, input: json(profile), deadline: queueDeadline(this.config) } });
     });
     return { ...this.jobView(job), quota: await this.quota(userId) };
   }
   async getJob(id: string, userId: string) {
     // Status queries remain local, even if the worker is unavailable.
-    await this.prisma.planningJob.updateMany({ where: { id, userId, status: { in: active }, deadline: { lte: new Date() } }, data: { status: 'expired', errorCode: 'DEADLINE', stage: 'stopped', fence: { increment: 1 } } });
+    const expired = { id, userId, deadline: { lte: new Date() } };
+    await this.prisma.planningJob.updateMany({ where: { ...expired, status: 'queued' }, data: { status: 'expired', errorCode: 'QUEUE_TIMEOUT', stage: 'queue_timeout', fence: { increment: 1 } } });
+    await this.prisma.planningJob.updateMany({ where: { ...expired, status: 'running' }, data: { status: 'expired', errorCode: 'DEADLINE', stage: 'stopped', fence: { increment: 1 } } });
     const job = await this.prisma.planningJob.findFirst({ where: { id, userId } });
     if (!job) throw new NotFoundException('找不到这次规划');
     const quota = await this.quota(userId);

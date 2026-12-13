@@ -28,7 +28,10 @@ const draftFor = (profile: PlanningProfile, value: ReturnType<typeof payload>) =
   return draft;
 };
 const shape = (draft: PlanDraft) => draft.items.map(item => ({ type: item.type, start: item.start, end: item.end, reason: item.reason, ...(item.place ? { candidateId: item.place.id } : { title: item.title }) }));
-const fakeResponse = (value: unknown) => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(value) } }], usage: { prompt_tokens: 120, completion_tokens: 80 } }) });
+const fakeResponse = (value: unknown) => new Response([
+  'event: response.output_text.delta', 'data: ' + JSON.stringify({ delta: JSON.stringify(value) }), '',
+  'event: response.completed', 'data: {"response":{"usage":{"input_tokens":120,"output_tokens":80}}}', '', '',
+].join('\n'));
 const adapter = () => new CpaAdapter(new ConfigService({ CPA_BASE_URL: 'https://example.test', CPA_API_KEY: 'synthetic-test-key', CPA_MODEL: 'gpt-6-luna' }));
 const anchor = { dayIndex: 1, kind: 'activity', city: '杭州', title: '用户确认的下午安排', location: '用户确认的地点', start: '15:00', end: '16:00', bufferMinutes: 30 };
 const anchoredProfile = () => answerProfile(ready(), 'constraints', JSON.stringify([anchor]));
@@ -188,7 +191,7 @@ describe('model output validation never silently falls back to local scheduling'
     vi.stubGlobal('fetch', fetchMock);
     const result = await adapter().plan(profile, candidates, new AbortController().signal);
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(JSON.parse(body.messages[1].content).profile.notes).toBe(profile.notes);
+    expect(JSON.parse(body.input).profile.notes).toBe(profile.notes);
     expect(body.model).toBe('gpt-6-luna');
     expect(result.selection.days[0].items).toEqual(items);
     expect(shape(buildDraft(profile, candidates, result.selection))).toEqual(items);

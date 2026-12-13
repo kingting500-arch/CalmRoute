@@ -49,15 +49,18 @@ describe('answers are carried into factual model planning', () => {
   });
 
   it('uses the requested model for interpretation and planning and sends the complete current preference context', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: '{"fields":{"mood":{"value":"food","quote":"美食"}}}' } }] }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: '{"days":[{"items":[{"type":"dining","start":"12:10","end":"13:25","candidateId":"food","reason":"回应你想吃美食的偏好。"}],"reasons":{"food":"回应你想吃美食的偏好。"}}],"rationale":"按你的回答安排美食体验。"}' } }], usage: { prompt_tokens: 120, completion_tokens: 80 } }) });
+    const stream = (delta: string) => new Response('data: ' + JSON.stringify({ type: 'response.output_text.delta', delta }) + '\n\ndata: [DONE]\n\n');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(stream('{"fields":{"mood":{"value":"food","quote":"美食"}}}'))
+      .mockResolvedValueOnce(stream('{"days":[{"items":[{"type":"dining","start":"12:10","end":"13:25","candidateId":"food","reason":"回应你想吃美食的偏好。"}],"reasons":{"food":"回应你想吃美食的偏好。"}}],"rationale":"按你的回答安排美食体验。"}'));
     vi.stubGlobal('fetch', fetchMock);
     const adapter = new CpaAdapter(new ConfigService({ CPA_BASE_URL: 'https://example.test', CPA_API_KEY: 'synthetic-test-key' }));
     const profile = { ...ready('杭州一天，美食，不去西湖'), transport: 'drive' as const, companions: 'family' as const, lateStart: false };
     await adapter.interpret(profile, new AbortController().signal);
     const planned = await adapter.plan(profile, places, new AbortController().signal);
     const bodies = fetchMock.mock.calls.map(call => JSON.parse(call[1].body));
-    expect(bodies.map(body => body.model)).toEqual(['gpt-6-luna', 'gpt-6-luna']);
-    const input = JSON.parse(bodies[1].messages[1].content);
+    expect(bodies.map(body => body.model)).toEqual(['gpt-5.6-luna', 'gpt-6-luna']);
+    const input = JSON.parse(bodies[1].input);
     expect(input.profile).toMatchObject({ mood: 'food', transport: 'drive', companions: 'family', lateStart: false, notes: profile.notes });
     expect(input.candidates.some((item: { id: string }) => item.id === 'food')).toBe(true);
     expect(input.profile.avoidPlaces).toEqual(['西湖']);

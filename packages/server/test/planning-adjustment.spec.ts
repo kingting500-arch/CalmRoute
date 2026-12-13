@@ -3,6 +3,7 @@ import { NodeType } from '@huaixu/shared';
 import { understandAdjustment } from '../src/planning/adjustment-policy';
 import { AdjustmentService, proposeChanges } from '../src/planning/adjustment.service';
 import type { TripNode } from '@prisma/client';
+import type { RouteRequest } from '../src/insights/providers/types';
 const node = (id: string, day: number, hour: number, locked = false): TripNode => ({ id, title: `地点${id}`, type: NodeType.ATTRACTION, tripId: 'trip', startTime: new Date(`2026-10-0${day}T${hour}:00:00+08:00`), endTime: new Date(`2026-10-0${day}T${hour + 1}:00:00+08:00`), location: '', latitude: null, longitude: null, notes: '', metadata: { locked }, sortOrder: 0, createdAt: new Date(), updatedAt: new Date() });
 describe('bounded natural-language adjustments', () => {
   it('targets the explicit relative day, not the currently selected day', () => {
@@ -27,8 +28,8 @@ describe('nearby replacement preview', () => {
     const trip = { id: 'trip', userId: 'owner', revision: 1, destination: '杭州', timeZone: 'Asia/Shanghai', metadata: {}, nodes: [before, target, after], startDate: new Date('2026-10-01'), endDate: new Date('2026-10-01') };
     const db = { trip: { findFirst: vi.fn().mockResolvedValue(trip) }, tripChange: { findUnique: vi.fn().mockResolvedValue(null), upsert: vi.fn().mockImplementation(({ create }) => ({ id: 'change', resultRevision: null, ...create })) } };
     const candidates = { search: vi.fn().mockResolvedValue([{ id: 'new-place', title: '新的附近地点', address: '地图地址', city: '杭州', latitude: 30.246, longitude: 120.146, category: '景点', source: 'tencent_map', checkedAt: new Date().toISOString() }]) };
-    const map = { getRoutes: vi.fn().mockImplementation(async pairs => ({ facts: pairs.map(p => ({ fromNodeId: p.fromNodeId, toNodeId: p.toNodeId, durationMinutes: minutes, distanceMeters: 500 })) })) };
-    return { service: new AdjustmentService(db as any, candidates as any, map as any), db, candidates, target };
+    const map = { getRoutes: vi.fn().mockImplementation(async (pairs: RouteRequest[]) => ({ facts: pairs.map(p => ({ fromNodeId: p.fromNodeId, toNodeId: p.toNodeId, durationMinutes: minutes, distanceMeters: 500 })) })) };
+    return { service: new AdjustmentService(db as any, candidates as any, map as any, {} as never), db, candidates, target };
   };
   it('checks both adjacent routes and produces a nonmutating map-sourced preview', async () => {
     const { service, target } = setup();
