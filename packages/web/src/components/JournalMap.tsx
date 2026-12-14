@@ -20,8 +20,8 @@ interface Props {
 
 function addTiles(map: L.Map, failed: () => void) {
   let loaded = 0, errors = 0;
-  const tiles = L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    subdomains: 'abcd', maxZoom: 19, crossOrigin: true,
+  const tiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 18, crossOrigin: true,
   });
   tiles.on('tileloadstart', ({ tile }) => { (tile as HTMLImageElement).loading = 'lazy'; });
   tiles.on('tileload', () => { loaded++; });
@@ -194,8 +194,7 @@ function JournalMap(props: Props & { overlay?: boolean }) {
         onClick={onSchematic}><Route size={16} /></button>
     </div>
     <div className="journal-credit" role="group" aria-label={text('tileAttribution')}>
-      <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OSM</a>
-      <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">© CARTO</a>
+      <a href="https://www.esri.com/" target="_blank" rel="noreferrer">{text('tileCredits')}</a>
     </div>
   </div>;
 }

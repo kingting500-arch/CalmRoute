@@ -243,8 +243,10 @@ export class InsightsService {
 
   private recentlyRefreshed(record: TripInsightSnapshot) {
     if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) return false;
-    const { refreshedAt } = parseObject(record.enrichments);
-    return typeof refreshedAt === 'string' && Date.now() - Date.parse(refreshedAt) < REFRESH_MERGE_MS;
+    const enrichments = parseObject(record.enrichments) as InsightEnrichments;
+    const mapStatus = enrichments.coverage?.map?.status;
+    if (mapStatus === 'partial' || mapStatus === 'timeout') return false;
+    return typeof enrichments.refreshedAt === 'string' && Date.now() - Date.parse(enrichments.refreshedAt) < REFRESH_MERGE_MS;
   }
 
   async refresh(tripId: string, userId: string): Promise<TripInsight> {

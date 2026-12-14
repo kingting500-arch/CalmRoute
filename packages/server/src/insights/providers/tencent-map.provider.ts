@@ -12,10 +12,10 @@ import { fetchJsonWithTimeout } from './fetch-timeout';
 import { PlaceRequest, ProviderResult, roadMode, RouteEndpoint, RouteProviderResult, RouteRequest } from './types';
 
 const MAX_ADJACENT_PAIRS = 20;
-const MAX_CONCURRENCY = 3;
+const MAX_CONCURRENCY = 2;
 const REQUEST_TIMEOUT_MS = 1_500;
 const QPS_LIMIT_STATUS = 120;
-const QPS_RETRY_DELAYS_MS = [350, 700, 1_100];
+const QPS_RETRY_DELAYS_MS = [280, 560, 900, 1_300];
 const CACHE_TTL_MS = 24 * 60 * 60 * 1_000;
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {

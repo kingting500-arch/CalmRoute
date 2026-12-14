@@ -104,7 +104,7 @@
 }
 .journal-map.leaflet-container { background: #faf8f2; font: inherit; z-index: 0; }
 .journal-map .leaflet-tile-pane {
-  filter: sepia(0.20) saturate(0.74) contrast(0.96) brightness(1.02) hue-rotate(-5deg);
+  filter: sepia(0.16) saturate(0.84) contrast(0.97) brightness(1.02);
 }
 .journal-controls, .journal-return, .journal-credit {
   position: absolute;
