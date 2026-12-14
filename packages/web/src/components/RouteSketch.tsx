@@ -1,5 +1,5 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CircleCheck, Compass, MapPin, Navigation, Route } from 'lucide-react';
+import { lazy, Suspense, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CircleCheck, Compass, Map as MapIcon, MapPin, Navigation, Route } from 'lucide-react';
 import {
   dayKey, distanceKm, isStop, routeBetween,
   type PreferredTransport, type ScheduleFacts, type SharedTripNode, type TripNode,
@@ -7,14 +7,19 @@ import {
 import { useLocale } from '../i18n';
 import { publicText } from '../i18n/public';
 import { hasCoordinates, mapLinks } from '../lib/navigation';
+import { midpoint, projection, roadPath, type MapStop } from '../lib/routeGeometry';
+import { useJournalMap } from './useJournalMap';
 import lake from '../assets/v2/hangzhou-cover-420.webp';
 import hills from '../assets/v2/home-hero-420.webp';
 import '../styles/sketch.css';
+
+const JournalMap = lazy(() => import('./JournalMap'));
 
 type Stop = SharedTripNode | TripNode;
 interface Props {
   nodes: Stop[];
   zone: string;
+  schematic?: boolean;
   destination?: string;
   facts?: ScheduleFacts;
   mode?: PreferredTransport;
@@ -55,34 +60,53 @@ function placeName(title: string, width: number) {
   return { lines, w: longest / 2 + 4, h: lines.length * lineHeight / 2 + 3 };
 }
 
-// Keep true GCJ-02 vertices in place. If two numbered markers would overlap,
-// move only their labels and connect them back to their projected location.
-function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: number, height: number) {
+function itinerary({ nodes, zone, facts = {}, mode, dayIndex = 0, schematic: forceDiagram }: Props) {
   const ordered = nodes.filter(node => !('metadata' in node) || isStop(node))
     .sort((a, b) => Date.parse(a.startTime) - Date.parse(b.startTime) || a.sortOrder - b.sortOrder);
   const days = [...new Set(ordered.map(node => dayKey(node.startTime, zone)))];
   const located = ordered.filter(node => hasCoordinates(node));
-  const schematic = located.length === 0 || (located.length === 1 && ordered.length > 1);
-  const lng = located.length ? located.map(p => p.longitude) : [0];
-  const lat = located.length ? located.map(p => p.latitude) : [0];
-  const cx = (Math.min(...lng) + Math.max(...lng)) / 2, cy = (Math.min(...lat) + Math.max(...lat)) / 2;
-  const correction = Math.cos(cy * Math.PI / 180);
-  const spanX = (Math.max(...lng) - Math.min(...lng)) * correction, spanY = Math.max(...lat) - Math.min(...lat);
-  const scale = Math.min((width - 92) / Math.max(1e-8, spanX), (height - 104) / Math.max(1e-8, spanY));
-  const projected = ordered.flatMap((node, index) => {
+  const schematic = !!forceDiagram || located.length === 0 || (located.length === 1 && ordered.length > 1);
+  const points: MapStop[] = ordered.flatMap((node, index) => {
     const day = dayIndex + days.indexOf(dayKey(node.startTime, zone));
-    let x, y;
-    if (schematic) {
-      // Public shares omit coordinates. Draw an explicitly ordered diagram only.
-      const cols = Math.min(ordered.length, width < 300 ? 2 : 3);
-      const row = Math.floor(index / cols), col = index % cols;
-      x = width * ((row % 2 ? cols - 1 - col : col) + 0.5) / cols;
-      y = height * (row + 0.5) / Math.ceil(ordered.length / cols);
-    } else if (hasCoordinates(node)) {
-      x = width / 2 + (node.longitude - cx) * correction * scale;
-      y = height / 2 - (node.latitude - cy) * scale;
-    } else return [];
-    return [{ node, day, x, y, index }];
+    if (hasCoordinates(node)) return [{ node, index, day, position: [node.latitude, node.longitude] }];
+    return schematic ? [{ node, index, day, position: [0, 0] }] : [];
+  });
+  const legs = points.flatMap((to, i) => {
+    const from = points[i - 1], prev = points[i - 2];
+    // Never bridge overnight breaks or gaps in the coordinates.
+    if (!from || from.day !== to.day || from.index + 1 !== to.index) return [];
+    let backtrack = false, verified = false, minutes: number | null = null;
+    if (!schematic && 'metadata' in from.node && 'metadata' in to.node) {
+      const travel = routeBetween(from.node, to.node, facts, mode);
+      verified = travel.verified;
+      minutes = travel.minutes;
+      if (prev && prev.day === to.day && prev.index + 1 === from.index && 'metadata' in prev.node) {
+        // Same two-leg avoidable share and threshold as shared's Comfort v2.
+        const ab = distanceKm(prev.node, from.node)!, bc = distanceKm(from.node, to.node)!;
+        const ac = distanceKm(prev.node, to.node)!;
+        backtrack = ab + bc > 0 && 1 - ac / (ab + bc) > 0.25;
+      }
+    }
+    const flagged = backtrack || (minutes != null && minutes >= 45);
+    return [{ from, to, path: roadPath(from, to, schematic ? undefined : facts.routes), verified, flagged, minutes }];
+  });
+  const measured = legs.filter(leg => leg.verified).length;
+  const coverage = schematic ? 'schematic' : located.length < ordered.length ? 'missing' : !legs.length ? 'noLegs'
+    : !measured ? 'estimated' : facts.travelMinutes ? 'sample' : measured === legs.length ? 'measured' : 'mixed';
+  return { points, legs, coverage, schematic, measured } as const;
+}
+
+// Project the entire road, including turns outside the stop bounding box.
+function layout({ points, legs, schematic }: ReturnType<typeof itinerary>, width: number, height: number) {
+  const { project, draw, wideRoute } = projection([
+    ...points.map(p => p.position), ...legs.flatMap(leg => leg.path),
+  ], width, height, 46, 52);
+  const projected = points.map(point => {
+    if (!schematic) return { ...point, ...project(point.position) };
+    const cols = Math.min(points.length, width < 300 ? 2 : 3);
+    const row = Math.floor(point.index / cols), col = point.index % cols;
+    return { ...point, x: width * ((row % 2 ? cols - 1 - col : col) + 0.5) / cols,
+      y: height * (row + 0.5) / Math.ceil(points.length / cols) };
   });
   const occupied: Box[] = [];
   let viewHeight = height;
@@ -96,7 +120,6 @@ function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: n
     });
     // Reserve a stop and its full name together, before fitting transfer badges.
     // Prefer the axis with more spare room around the projected route.
-    const wideRoute = spanX > spanY;
     for (let ring = 0; ring * 6 <= Math.max(width, height); ring++) {
       const count = Math.max(1, ring * 6);
       for (let i = 0; i < count; i++) {
@@ -125,43 +148,29 @@ function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: n
     if (label) occupied.push(label);
     return { box, label };
   }
-  const points = projected.map(point => {
+  const markers = projected.map(point => {
     const { box: marker, label } = place(point, 22, 22, placeName(point.node.title, width));
     return { ...point, marker, label };
   });
-  const legs = points.flatMap((to, i) => {
-    const from = points[i - 1], prev = points[i - 2];
-    // Never bridge overnight breaks or gaps in the coordinates.
-    if (!from || from.day !== to.day || from.index + 1 !== to.index) return [];
-    let backtrack = false, verified = false, minutes: number | null = null;
-    if (!schematic && 'metadata' in from.node && 'metadata' in to.node) {
-      const travel = routeBetween(from.node, to.node, facts, mode);
-      verified = travel.verified;
-      minutes = travel.minutes;
-      if (prev && prev.day === to.day && prev.index + 1 === from.index && 'metadata' in prev.node) {
-        // Same two-leg avoidable share and threshold as shared's Comfort v2.
-        const ab = distanceKm(prev.node, from.node)!, bc = distanceKm(from.node, to.node)!;
-        const ac = distanceKm(prev.node, to.node)!;
-        backtrack = ab + bc > 0 && 1 - ac / (ab + bc) > 0.25;
-      }
-    }
-    const flagged = backtrack || (minutes != null && minutes >= 45);
+  const byId = new Map(projected.map(p => [p.node.id, p]));
+  const paths = legs.map(leg => {
+    const from = byId.get(leg.from.node.id)!, to = byId.get(leg.to.node.id)!;
+    const { flagged, minutes } = leg;
     const dx = to.x - from.x, dy = to.y - from.y, length = Math.hypot(dx, dy);
     const bend = flagged ? Math.min(0.35, 44 / Math.max(1, length)) : 0;
     const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
     const control = { x: mid.x - dy * bend, y: mid.y + dx * bend };
-    const path = 'M' + from.x + ' ' + from.y + ' Q' + control.x + ' ' + control.y + ' ' + to.x + ' ' + to.y;
-    const anchor = { x: (mid.x + control.x) / 2, y: (mid.y + control.y) / 2 };
+    const road = leg.path.length > 2;
+    const path = road ? draw(leg.path)
+      : 'M' + from.x + ' ' + from.y + ' Q' + control.x + ' ' + control.y + ' ' + to.x + ' ' + to.y;
+    const anchor = road ? project(midpoint(leg.path)) : { x: (mid.x + control.x) / 2, y: (mid.y + control.y) / 2 };
     const badge = flagged && minutes != null ? place(anchor, 34, 15).box : null;
-    return [{ from, to, path, verified, flagged, minutes, anchor, badge, length }];
+    return { ...leg, path, badge, length };
   });
-  const measured = legs.filter(leg => leg.verified).length;
-  const coverage = schematic ? 'schematic' : located.length < ordered.length ? 'missing' : !legs.length ? 'noLegs'
-    : !measured ? 'estimated' : facts.travelMinutes ? 'sample' : measured === legs.length ? 'measured' : 'mixed';
-  return { points, legs, viewHeight, coverage, schematic, measured } as const;
+  return { markers, paths, viewHeight };
 }
 
-export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destination, activeId, onHover, onSelect }: Props) {
+export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, schematic: forceDiagram, destination, activeId, onHover, onSelect }: Props) {
   const { t, locale } = useLocale();
   const text = publicText(locale);
   const id = useId().replace(/:/g, '');
@@ -176,10 +185,13 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
     observer.observe(canvas.current);
     return () => observer.disconnect();
   }, []);
-  const { points, legs, viewHeight, coverage, schematic, measured } = useMemo(
-    () => layout({ nodes, zone, facts, mode, dayIndex }, size.width, size.height),
-    [nodes, zone, facts, mode, dayIndex, size],
-  );
+  const { available, setTileFailed } = useJournalMap();
+  const [preferSchematic, setPreferSchematic] = useState(false);
+  const route = useMemo(() => itinerary({ nodes, zone, facts, mode, dayIndex, schematic: forceDiagram }),
+    [nodes, zone, facts, mode, dayIndex, forceDiagram]);
+  const { points, legs, coverage, schematic, measured } = route;
+  const showMap = available && !schematic && !preferSchematic;
+  const diagram = useMemo(() => showMap ? null : layout(route, size.width, size.height), [route, size, showMap]);
   const active = points.find(p => p.node.id === activeId) ?? points.find(p => p.node.id === selected) ?? points[0];
   const links = active && mapLinks(active.node, mode);
   const select = (key: string) => {
@@ -200,34 +212,39 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
         {legs.some(leg => leg.flagged) && <span><i />{text('detour')}</span>}
         {!schematic && <Compass size={24} aria-hidden="true" />}
       </div>
-      <div ref={canvas} className="sketch-canvas" style={{ paddingBottom: viewHeight - size.height }}>
-        {!points.length ? <p>{t('routeUnavailable')}</p> :
-          <svg role="group" aria-label={t('routeSketch')} viewBox={'0 0 ' + size.width + ' ' + viewHeight}>
+      <div ref={canvas} className="sketch-canvas" style={{ paddingBottom: diagram ? diagram.viewHeight - size.height : 0 }}>
+        {available && !schematic && preferSchematic &&
+          <button className="journal-return" aria-label={text('mapView')} title={text('mapView')}
+            onClick={() => setPreferSchematic(false)}><MapIcon size={17} /></button>}
+        {!points.length ? <p>{t('routeUnavailable')}</p> : !diagram ?
+          <Suspense fallback={null}>
+            <JournalMap stops={points} legs={legs} activeId={active?.node.id} onHover={hover} onSelect={select}
+              onSchematic={() => setPreferSchematic(true)} onTileError={() => setTileFailed(true)} />
+          </Suspense> :
+          <svg role="group" aria-label={t('routeSketch')} viewBox={'0 0 ' + size.width + ' ' + diagram.viewHeight}>
             <defs>
               <marker id={id} viewBox="0 0 10 10" refX="24" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <path d="M0 0L10 5L0 10L2 5Z" fill="var(--risk-blocking)" />
               </marker>
             </defs>
-            {legs.map(({ to, from, path, flagged, length }) =>
+            {diagram.paths.map(({ to, from, path, flagged, length }) =>
               <path key={to.node.id} className={flagged ? 'sketch-backtrack' : 'sketch-leg'}
                 data-day={from.day % 2} d={path} markerEnd={flagged && length >= 40 ? 'url(#' + id + ')' : undefined} />)}
-            {points.map(({ x, y, marker, node }) => (x !== marker.x || y !== marker.y) &&
+            {diagram.markers.map(({ x, y, marker, node }) => (x !== marker.x || y !== marker.y) &&
               <g className="sketch-leader" key={node.id}>
                 <line x1={x} y1={y} x2={marker.x} y2={marker.y} /><circle cx={x} cy={y} r="3" />
               </g>)}
-            {legs.map(({ to, anchor, badge, minutes }) => badge &&
+            {diagram.paths.map(({ to, badge, minutes }) => badge &&
               <g key={to.node.id} className="sketch-minutes" transform={'translate(' + badge.x + ' ' + badge.y + ')'}>
-                {(anchor.x !== badge.x || anchor.y !== badge.y) &&
-                  <line x1="0" y1="0" x2={anchor.x - badge.x} y2={anchor.y - badge.y} />}
                 <rect x="-32" y="-12" width="64" height="24" rx="7" />
                 <text dy=".35em">{minutes} {t('minute')}</text>
               </g>)}
-            {points.map(({ node, label }) => label &&
+            {diagram.markers.map(({ node, label }) => label &&
               <text key={node.id} className="sketch-place" x={label.x} y={label.y} aria-hidden="true">
                 {label.lines.map((line, i) => <tspan key={i} x={label.x}
                   y={label.y + (i - (label.lines.length - 1) / 2) * lineHeight} dy=".35em">{line}</tspan>)}
               </text>)}
-            {points.map(({ node, day, marker, index }) => {
+            {diagram.markers.map(({ node, day, marker, index }) => {
               return <g key={node.id} role="button" tabIndex={0} className="sketch-stop"
                 data-stop-id={node.id} data-day={day % 2} aria-pressed={node.id === active?.node.id}
                 aria-label={(index + 1) + ' · ' + node.title}

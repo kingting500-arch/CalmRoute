@@ -20,7 +20,11 @@ export default defineConfig({
       filename: 'sw.ts',
       registerType: 'prompt',
       injectRegister: false,
-      injectManifest: { globPatterns: ['**/*.{html,css,js,woff2,webp,jpg,png,svg,webmanifest}'] },
+      injectManifest: {
+        globPatterns: ['**/*.{html,css,js,woff2,webp,jpg,png,svg,webmanifest}'],
+        // Offline routes use SVG. Installing the PWA should never fetch Leaflet.
+        globIgnores: ['**/JournalMap-*.{js,css}'],
+      },
       manifest: {
         name: 'CalmRoute · 槐序行澜', short_name: 'CalmRoute',
         description: 'Make room for the trip.',

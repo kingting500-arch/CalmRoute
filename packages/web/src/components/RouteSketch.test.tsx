@@ -2,6 +2,9 @@
 import { fireEvent, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { getRecordedDemo } from '../lib/demo-bundle';
+import { useShell } from '../lib/pwa';
+import { midpoint } from '../lib/routeGeometry';
+import { RouteOverlaySvg } from './RouteOverlaySvg';
 import { mapLinks } from '../lib/navigation';
 import { demoFacts } from '../lib/workbench';
 import { renderPage } from '../test/renderPage';
@@ -78,6 +81,12 @@ it('marks a reversal with a directed, verified transfer time and supports keyboa
   expect(dot(0)).not.toBe(dot(2));
   fireEvent.mouseEnter(markers[1]);
   expect(onHover).toHaveBeenCalledWith(second.id);
+  fireEvent.mouseLeave(markers[1]);
+  expect(onHover).toHaveBeenLastCalledWith(undefined);
+  fireEvent.focus(markers[2]);
+  expect(onHover).toHaveBeenLastCalledWith(third.id);
+  fireEvent.keyDown(markers[2], { key: ' ' });
+  expect(onSelect).toHaveBeenCalledWith(third.id);
   fireEvent.keyDown(markers[1], { key: 'Enter' });
   expect(onSelect).toHaveBeenCalledWith(second.id);
   expect(markers[1].getAttribute('aria-pressed')).toBe('true');
@@ -107,4 +116,61 @@ it('encodes place names and uses each map provider’s coordinate order, falling
   expect(new URL(fallback.tencent).searchParams.get('keyword')).toBe(place.location);
   expect(new URL(fallback.amap).pathname).toBe('/search');
   expect(mapLinks({ title: 'Break', location: '' })).toBeNull();
+});
+
+it('projects the complete road in both diagrams and preserves GCJ-02 links and mixed coverage', () => {
+  const polyline: [number, number][] = [
+    [first.latitude!, first.longitude!], [30.29, 120.17], [second.latitude!, second.longitude!],
+  ];
+  const routes = [{ fromNodeId: first.id, toNodeId: second.id, durationMinutes: 45,
+    source: 'tencent_map' as const, confidence: 'high' as const, polyline }];
+  const stops = [first, second, third];
+  const { container } = renderPage(<>
+    <RouteSketch nodes={stops} zone={zone} facts={{ routes }} />
+    <RouteOverlaySvg before={stops} after={stops.slice(0, 2)} routes={routes} />
+  </>);
+  expect(container.querySelector('[data-coverage="mixed"]')).toBeTruthy();
+  for (const selector of ['.sketch-backtrack', '.route-original', '.route-revised']) {
+    const path = container.querySelector(selector)!.getAttribute('d')!;
+    expect(path.split('M')[1].match(/L/g)).toHaveLength(2);
+    expect(path).not.toMatch(/NaN|Infinity/);
+  }
+  expect(container.querySelector('.sketch-minutes')?.textContent).toBe('45 min');
+  expect(container.querySelector('.sketch-minutes line')).toBeNull();
+  const links = container.querySelectorAll('.sketch-links a');
+  expect(new URL(links[0].getAttribute('href')!).searchParams.get('tocoord')).toBe(polyline[0].join(','));
+  expect(new URL(links[1].getAttribute('href')!).searchParams.get('to')!.split(',').slice(0, 2))
+    .toEqual([String(first.longitude), String(first.latitude)]);
+  expect(container.querySelector('.leaflet-container')).toBeNull();
+  expect(midpoint([[30, 120], [30, 120.01], [30, 120.1]])).toEqual([30, 120.05]);
+});
+
+it('keeps offline, public and compact views tile-free even with browser SVG support', () => {
+  const online = useShell.getState().online;
+  const prototype = SVGSVGElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, 'createSVGRect');
+  Object.defineProperty(prototype, 'createSVGRect', { value: vi.fn(), configurable: true });
+  try {
+    useShell.setState({ online: false });
+    const stops = [first, second];
+    const offline = renderPage(<>
+      <RouteSketch nodes={stops} zone={zone} />
+      <RouteOverlaySvg before={stops} />
+    </>);
+    expect(offline.container.querySelectorAll('.sketch-canvas > svg, svg.route-overlay')).toHaveLength(2);
+    expect(offline.container.querySelector('.journal-map, .leaflet-tile')).toBeNull();
+    offline.unmount();
+    useShell.setState({ online: true });
+    const { container } = renderPage(<>
+      <RouteSketch schematic nodes={stops} zone={zone} />
+      <RouteOverlaySvg compact before={stops} />
+    </>);
+    expect(container.querySelector('[data-coverage="schematic"]')).toBeTruthy();
+    expect(container.querySelectorAll('.sketch-canvas > svg, svg.route-overlay')).toHaveLength(2);
+    expect(container.querySelector('.journal-map, .leaflet-tile')).toBeNull();
+  } finally {
+    if (descriptor) Object.defineProperty(prototype, 'createSVGRect', descriptor);
+    else Reflect.deleteProperty(prototype, 'createSVGRect');
+    useShell.setState({ online });
+  }
 });

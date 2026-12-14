@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
+import { stubMapTiles } from '../scripts/map-tiles.mjs';
 import { openWithTrackerStub } from '../scripts/tracker.mjs';
 import { createApi, date, prompts, recordedProof, source } from './api.mjs';
 
@@ -47,6 +48,9 @@ async function exercise(browser, width, height, locale) {
     isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1,
   });
   const page = await context.newPage();
+  await stubMapTiles(page);
+  const mapAssets = () => page.evaluate(() => performance.getEntriesByType('resource')
+    .filter(({ name }) => /JournalMap-|basemaps\.cartocdn\.com/.test(name)).map(({ name }) => name));
   page.setDefaultTimeout(10000);
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
   page.on('pageerror', error => errors.push(error.stack || error.message));
@@ -96,6 +100,7 @@ async function exercise(browser, width, height, locale) {
     await title(locale);
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.metrics dd')).opacity) === 1);
     await check('landing', !mobile);
+    assert.deepEqual(await mapAssets(), []);
     const pinned = find('.preview .cities button[aria-pressed=true]');
     assert.equal(await pinned.textContent(), locale === 'en' ? 'Hangzhou' : '杭州');
     assert.ok(await pinned.locator('svg').isVisible());
@@ -132,7 +137,11 @@ async function exercise(browser, width, height, locale) {
       await page.setViewportSize({ width, height });
     }
     if (mobile) await by('tab-route').click();
-    const point = find('.route-sketch svg [data-stop-id="sample-1"] text').first();
+    const point = find('.route-sketch [data-stop-id="sample-1"]');
+    const loadedTile = find('.journal-map .leaflet-tile-loaded').first();
+    await loadedTile.waitFor();
+    await loadedTile.evaluate(img => img.decode());
+    assert.ok(await point.evaluate(el => el.matches('.leaflet-marker-icon[role=button][tabindex="0"]')));
     await visible('.sketch-coverage[data-coverage=sample]');
     await visible('.route-sketch .sketch-backtrack');
     await visible('.route-sketch .sketch-minutes');
@@ -141,14 +150,16 @@ async function exercise(browser, width, height, locale) {
       const dock = await find('.wb-dock').boundingBox();
       assert.ok(links.y + links.height + 12 <= dock.y, 'Route links must clear the mobile dock');
     }
-    await check('route');
-    if (!mobile) {
-      await point.hover();
-      await visible('[data-node-id="sample-1"][data-active=true]');
-    }
+    await check('route', true);
+    await point.hover();
+    await find('[data-node-id="sample-1"][data-active=true]').waitFor({ state: 'attached' });
+    assert.equal(await point.getAttribute('aria-pressed'), 'true');
     await point.click();
-    if (mobile && !(await timeline.isVisible())) await by('tab-timeline').click();
     await visible('[data-node-id="sample-1"][data-active=true]');
+    await node('sample-2').locator('.wb-stop').click();
+    if (mobile) await by('tab-route').click();
+    await visible('.journal-map [data-stop-id="sample-2"][aria-pressed=true]');
+    if (mobile) await by('tab-timeline').click();
     if (mobile) await by('optimize-open').click();
     await by('optimize-launch').waitFor();
     await find('.wb-launcher .segments button').first().click();
@@ -187,6 +198,11 @@ async function exercise(browser, width, height, locale) {
       assert.equal(anchors.length, 2);
       assert.equal(anchors[0], anchors[1]);
     }
+    await visible('.changes-panel .journal-map .route-original');
+    await visible('.changes-panel .journal-map .route-revised');
+    await loadedTile.waitFor();
+    await find('.changes-panel .journal-pin').first().focus();
+    await find('.timeline-side article[data-active=true]').first().waitFor({ state: 'attached' });
     const boxes = find('.change-list input[type=checkbox]');
     assert.ok(await boxes.count() > 1);
     assert.deepEqual(await boxes.evaluateAll(items => items.filter(box => box.checked).map(box => box.value)),
@@ -360,6 +376,7 @@ async function exercise(browser, width, height, locale) {
     assert.doesNotMatch(await find('.share-page').innerText(), /PRIVATE_NOTE|PRIVATE_RAW/);
     assert.deepEqual(api.calls.slice(publicStart), ['GET /shares/' + api.token]);
     await check('share');
+    assert.deepEqual(await mapAssets(), []);
     assert.equal(await find('.share-fork').innerText(), {
       'zh-CN': '复制到我的行程', 'zh-TW': '複製到我的行程', en: 'Copy to my trips',
     }[locale]);

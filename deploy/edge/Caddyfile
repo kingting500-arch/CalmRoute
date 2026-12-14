@@ -30,7 +30,7 @@
 
 	header {
 		-Server
-		Content-Security-Policy "default-src 'self'; script-src 'self' https://app.merryshipmas.com; connect-src 'self' https://app.merryshipmas.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://app.merryshipmas.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+		Content-Security-Policy "default-src 'self'; script-src 'self' https://app.merryshipmas.com; connect-src 'self' https://app.merryshipmas.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://app.merryshipmas.com https://*.basemaps.cartocdn.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer

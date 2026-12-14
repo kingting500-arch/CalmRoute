@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { stubMapTiles } from './map-tiles.mjs';
 import { openWithTrackerStub } from './tracker.mjs';
 
 const recordings = JSON.parse(await readFile(new URL('../src/lib/demo-recordings.json', import.meta.url)));
@@ -11,6 +12,7 @@ export async function checkUI(browser, origin, capture = async () => {}) {
     const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-HK', serviceWorkers: 'block' });
     try {
       const page = await context.newPage();
+      await stubMapTiles(page);
       await page.clock.setFixedTime(new Date(hangzhou.beforeSnapshot.nodes[0].startTime));
       page.setDefaultTimeout(6000);
       const errors = [];
@@ -118,6 +120,13 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       await page.goto(origin + '/trips/sample');
       await page.locator('time').first().waitFor();
       const workbenchTimes = await times();
+      if (width < 640) await page.getByTestId('tab-route').click();
+      await page.locator('.journal-map .leaflet-tile-loaded').first().waitFor();
+      await page.getByRole('button', { name: 'Schematic view' }).click();
+      await page.locator('.sketch-canvas > svg').waitFor();
+      assert.equal(await page.locator('.leaflet-tile, .sketch-minutes line').count(), 0);
+      await page.getByRole('button', { name: 'Map view' }).click();
+      await page.locator('.journal-map .journal-pin').first().waitFor();
       await page.goto(origin + '/trips/sample/optimize/opt');
       await page.locator('.after time').first().waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);

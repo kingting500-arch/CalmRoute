@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router';
-import { dayKey, isLocked, type CreateNodeDto, type OptimizeRequest, type Trip, type TripNode } from '@huaixu/shared';
+import { dayKey, isLocked, isStop, type CreateNodeDto, type OptimizeRequest, type Trip, type TripNode } from '@huaixu/shared';
 import { AlertTriangle, Check, CircleGauge, Clock3, Compass, Copy, Share2, Sparkles, X } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { api, ApiError } from '../lib/api';
 import { completeDiagnosis, useShell } from '../lib/pwa';
+import { hasCoordinates } from '../lib/navigation';
 import { loadTrip, recording, type Reading } from '../lib/travel';
 import { diagnose } from '../lib/workbench';
 import { AdjustBar } from '../components/AdjustBar';
@@ -130,8 +131,28 @@ function Workbench({ reading }: { reading: Reading<Trip> }) {
   const [message, setMessage] = useState<string>();
   const container = useRef<HTMLDivElement>(null);
   const key = ['insights', id, revision];
-  const insight = useQuery({ queryKey: key, queryFn: () => api.insights(id), enabled: !readOnly });
+  const insight = useQuery({ queryKey: key, queryFn: () => api.insights(id), enabled: !readOnly, retry: false });
   const report = useMemo(() => diagnose(trip, insight.data), [trip, insight.data]);
+  const attempts = useRef(0);
+  const { refetch, isFetching, dataUpdatedAt } = insight;
+  useEffect(() => { attempts.current = 0; }, [id, revision]);
+  useEffect(() => {
+    const status = report.insight?.coverage?.map?.status;
+    if (readOnly || report.demo || isFetching || attempts.current >= 2
+      || (status !== 'partial' && status !== 'timeout' && status !== 'not_requested')) return;
+    const missing = [...report.days.values()].some(day => day.filter(isStop).some((to, i, stops) => {
+      const from = stops[i - 1];
+      return from && hasCoordinates(from) && hasCoordinates(to) && !report.facts.routes?.some(route =>
+        route.source === 'tencent_map' && route.fromNodeId === from.id && route.toNodeId === to.id);
+    }));
+    if (!missing) return;
+    const timer = window.setTimeout(() => {
+      if (!navigator.onLine) return;
+      attempts.current++;
+      void refetch({ cancelRefetch: false });
+    }, attempts.current ? 3200 : 2200);
+    return () => window.clearTimeout(timer);
+  }, [report, readOnly, isFetching, dataUpdatedAt, refetch]);
   const { snapshot, days, score, travel, issues, blocked } = report;
   const dates = days.size ? [...days.keys()] : [trip.startDate];
   const date = day === 'backup' || (day && dates.includes(day)) ? day : dates[0];

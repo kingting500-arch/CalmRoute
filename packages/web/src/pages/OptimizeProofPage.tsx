@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CalmProof, TripOptimization } from '@huaixu/shared';
+import type { CalmProof, TripInsight, TripOptimization } from '@huaixu/shared';
 import { ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, CloudSun, Leaf, Route, TriangleAlert } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { api, ApiError } from '../lib/api';
@@ -63,6 +63,7 @@ function Proposal({ result, proof, recorded, readOnly }: {
   const navigate = useNavigate();
   const cache = useQueryClient();
   const { id, tripId, expectedRevision, appliedOps: ops, changes = [], afterSnapshot, status } = result;
+  const routes = cache.getQueryData<TripInsight>(['insights', tripId, expectedRevision])?.facts?.routes;
   const calm = result.engineSource === 'no_significant_change' || proof.engineSource === 'no_significant_change' || !ops.length;
   const ids = changes.map(change => change.id);
   const [selected, setSelected] = useState(ids);
@@ -106,7 +107,7 @@ function Proposal({ result, proof, recorded, readOnly }: {
     <ProofSummary result={result} proof={preview.data?.proof ?? proof} recorded={recorded} calm={calm}
       partial={partial} state={state} />
     {(status === 'applied' || status === 'undone') && <p role="status" className="source">{t(status)}</p>}
-    {!calm && afterSnapshot && <ProofComparison before={result.beforeSnapshot} after={afterSnapshot} ops={ops}
+    {!calm && afterSnapshot && <ProofComparison routes={routes} before={result.beforeSnapshot} after={afterSnapshot} ops={ops}
       changes={changes} selected={selected} toggle={editable ? toggle : undefined} busy={apply.isPending} />}
     {pending && <div className="surface decision">
       <div className="decision-status">

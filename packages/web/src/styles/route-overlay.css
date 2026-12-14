@@ -11,8 +11,8 @@
   vector-effect: non-scaling-stroke;
   transition: opacity 220ms cubic-bezier(.22, 1, .36, 1);
 }
-.route-original { stroke: var(--ink-secondary); stroke-width: 2; stroke-dasharray: 4 6; opacity: .56; }
-.route-revised { stroke: var(--brand-pine); stroke-width: 2.6; }
+.route-overlay .route-original { stroke: var(--ink-secondary); stroke-width: 2; stroke-dasharray: 4 6; opacity: .56; }
+.route-overlay .route-revised { stroke: var(--brand-pine); stroke-width: 2.6; }
 .route-overlay[data-focus="before"] .route-original { opacity: 1; }
 .route-overlay[data-focus="before"] .route-revised { opacity: .17; }
 .route-ghost { fill: var(--bg-paper); stroke: var(--ink-muted); }
@@ -30,3 +30,9 @@
 }
 .route-marker[data-active="true"] text, .route-marker:focus-visible text { fill: var(--brand-pine); }
 .route-unavailable { padding: 24px 8px; text-align: center; font-size: var(--text-meta); }
+.overlay-diagram { position: relative; padding-top: 36px; }
+.changes-panel .journal-map-frame, .energy-edge .journal-map-frame {
+  margin-top: 8px;
+  height: clamp(210px, 28dvh, 320px);
+}
+.changes-panel figcaption span:first-child { color: #966455; }

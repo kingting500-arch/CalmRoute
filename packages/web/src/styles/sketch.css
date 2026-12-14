@@ -60,11 +60,11 @@
   background-size: 54px 54px;
   background-position: center;
 }
-.sketch-canvas svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sketch-canvas > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .sketch-canvas text { text-anchor: middle; font-size: var(--text-meta); font-weight: 600; }
-.sketch-leg, .sketch-backtrack { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke: var(--brand-pine); }
-.sketch-leg[data-day="1"] { stroke: var(--accent-apricot); }
-.sketch-backtrack { stroke: var(--risk-blocking); stroke-dasharray: 5 6; }
+.sketch-canvas > svg :is(.sketch-leg, .sketch-backtrack) { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke: var(--brand-pine); }
+.sketch-canvas > svg .sketch-leg[data-day="1"] { stroke: var(--accent-apricot); }
+.sketch-canvas > svg .sketch-backtrack { stroke: var(--risk-blocking); stroke-dasharray: 5 6; }
 .sketch-leader { fill: var(--brand-pine); stroke: var(--ink-secondary); stroke-width: 1; }
 .sketch-stop { cursor: pointer; fill: var(--bg-surface); touch-action: manipulation; outline: none; }
 .sketch-hit { fill: transparent; transition: fill 180ms ease; }
@@ -75,7 +75,6 @@
 .sketch-stop:focus-visible .sketch-hit { stroke: var(--brand-pine); stroke-width: 2; }
 .sketch-place { fill: var(--ink-primary); paint-order: stroke; stroke-width: 5; stroke: var(--bg-paper); }
 .sketch-minutes rect { fill: var(--risk-blocking-bg); stroke: var(--risk-blocking); stroke-width: 1; }
-.sketch-minutes line { stroke: var(--risk-blocking); stroke-width: 1; stroke-dasharray: 2 3; }
 .sketch-minutes text { fill: var(--risk-blocking); }
 .sketch-target {
   min-width: 0;
@@ -93,4 +92,97 @@
   .route-sketch { height: auto; }
   .sketch-canvas { min-height: 270px; }
   .sketch-cover img { height: 78px; }
+}
+
+.sketch-canvas, .journal-map-frame { isolation: isolate; z-index: 0; }
+.journal-map-frame { position: relative; overflow: hidden; border-radius: 12px; background: #faf8f2; }
+.sketch-canvas > .journal-map-frame, .journal-map.leaflet-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.journal-map.leaflet-container { background: #faf8f2; font: inherit; z-index: 0; }
+.journal-map .leaflet-tile-pane {
+  filter: sepia(0.20) saturate(0.74) contrast(0.96) brightness(1.02) hue-rotate(-5deg);
+}
+.journal-controls, .journal-return, .journal-credit {
+  position: absolute;
+  display: flex;
+  right: 8px;
+  top: 8px;
+  z-index: 1;
+  background: rgb(255 254 250 / 94%);
+  color: #1f4e43;
+  box-shadow: 0 2px 8px rgb(31 78 67 / 10%);
+  border: 1px solid rgb(31 78 67 / 18%);
+  border-radius: 24px;
+}
+.journal-controls button, .journal-return {
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 50%;
+  align-items: center;
+  justify-content: center;
+}
+.journal-controls button:hover, .journal-return:hover { background: var(--brand-sage-soft); }
+.journal-controls button:focus-visible, .journal-return:focus-visible, .journal-map .journal-pin:focus-visible {
+  outline: 2px solid #1f4e43;
+  outline-offset: 1px;
+}
+.journal-credit { top: auto; bottom: 5px; right: 5px; padding: 2px 6px; gap: 5px; font: 10px/1.3 system-ui; }
+.journal-credit a:hover { text-decoration: underline; }
+.journal-map .journal-pin {
+  display: grid;
+  place-content: center;
+  border-radius: 50%;
+  color: #fffefa;
+  font: 700 13px/1 system-ui;
+  font-variant-numeric: tabular-nums;
+}
+.journal-pin span {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2.5px solid #fffefa;
+  background: #1f4e43;
+  box-shadow: 0 1px 5px rgb(31 78 67 / 24%);
+  pointer-events: none;
+}
+.journal-pin[data-day="1"] span { background: #e89b6c; color: var(--ink-primary); }
+.journal-pin[aria-pressed="true"] span {
+  width: 34px;
+  height: 34px;
+  box-shadow: 0 0 0 6px rgb(92 138 111 / 26%), 0 2px 5px rgb(31 78 67 / 20%);
+}
+.journal-map .journal-ghost span {
+  width: 16px;
+  height: 16px;
+  background: #fffefa;
+  border: 2px dashed #966455;
+}
+.journal-map .journal-tip, .journal-map .sketch-minutes {
+  background: #fffefa;
+  border: 1px solid var(--border-hairline);
+  border-radius: 20px;
+  padding: 4px 9px;
+  color: #1f4e43;
+  font: 600 12px/1.4 system-ui;
+  box-shadow: 0 2px 6px rgb(31 78 67 / 10%);
+  pointer-events: none;
+  white-space: nowrap;
+  max-width: 165px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.journal-map .journal-tip::before { display: none; }
+.journal-map .sketch-minutes {
+  background: #fff5ec;
+  border-color: rgb(184 59 46 / 46%);
+  color: #b83b2e;
+  text-align: center;
+  padding: 0;
+  line-height: 22px;
 }

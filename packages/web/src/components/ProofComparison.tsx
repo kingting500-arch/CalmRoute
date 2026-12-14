@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { OptimizationChange, OptimizeOp, TripNode, TripSnapshot } from '@huaixu/shared';
+import type { OptimizationChange, OptimizeOp, RouteFact, TripNode, TripSnapshot } from '@huaixu/shared';
 import { Armchair, Clock3, LockKeyhole, TriangleAlert } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { isFixed } from '../lib/offline';
@@ -90,6 +90,7 @@ function ComparisonTimelines({ before, after, active, highlight }: {
         const change = !afterById.has(node.id) ? 'op_to_backup' : !original ? 'op_insert' : undefined;
         const tone = fixed ? 'fixed' : overlap ? 'risk' : rest ? 'rest' : shift || change ? 'changed' : 'plain';
         return <article key={node.id} data-tone={tone} data-active={node.id === active}
+          tabIndex={0} onFocus={() => highlight(node.id)} onBlur={() => highlight()}
           onMouseEnter={() => highlight(node.id)} onMouseLeave={() => highlight()}>
           <time dateTime={node.startTime}>{label(node.startTime)} · {clock(node.startTime)}–{clock(node.endTime)}</time>
           <strong>{node.title}</strong>
@@ -165,8 +166,8 @@ function RecordedChanges({ before, after, ops, highlight }: {
   </ol>;
 }
 
-export function ProofComparison({ before, after, ops, ...selection }: Changes & {
-  before: TripSnapshot; after: TripSnapshot; ops: OptimizeOp[];
+export function ProofComparison({ before, after, ops, routes, ...selection }: Changes & {
+  before: TripSnapshot; after: TripSnapshot; ops: OptimizeOp[]; routes?: RouteFact[];
 }) {
   const { t } = useLocale();
   const [pane, setPane] = useState<Pane>('after');
@@ -185,7 +186,7 @@ export function ProofComparison({ before, after, ops, ...selection }: Changes & 
       <figure>
         <figcaption><span>{t('before')}</span><span>{t('after')}</span></figcaption>
         <RouteOverlaySvg before={before.nodes} after={after.nodes} timeZone={before.timeZone}
-          activeId={active} onActive={highlight} />
+          routes={routes} activeId={active} onActive={highlight} />
       </figure>
       {selection.changes.length ? <ChangeList highlight={highlight} {...selection} />
         : <RecordedChanges before={before} after={after} ops={ops} highlight={highlight} />}

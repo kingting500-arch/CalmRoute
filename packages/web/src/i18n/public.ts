@@ -2,6 +2,13 @@ import type { SupportedLocale } from '@huaixu/shared';
 import { locales } from './locale';
 
 const messages = {
+  zoomIn: ['放大', '放大', 'Zoom in'],
+  zoomOut: ['缩小', '縮小', 'Zoom out'],
+  fitRoute: ['查看完整路线', '檢視完整路線', 'Fit route'],
+  mapView: ['地图视图', '地圖檢視', 'Map view'],
+  schematicView: ['路线示意图', '路線示意圖', 'Schematic view'],
+  tileAttribution: ['底图来源', '底圖來源', 'Map tile attribution'],
+  tileCredits: ['© OSM © CARTO', '© OSM © CARTO', '© OSM © CARTO'],
   measured: ['腾讯地图实测完整', '騰訊地圖實測完整', 'Tencent Maps · All legs verified'],
   estimated: ['直线估算 · 低置信', '直線估算 · 低可信度', 'Straight-line estimate · Low confidence'],
   mixed: ['部分路段按直线估算', '部分路段依直線估算', 'Some legs use straight-line estimates'],
