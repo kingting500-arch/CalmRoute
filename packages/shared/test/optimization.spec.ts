@@ -43,8 +43,8 @@ describe('schedule operations and verified pitfalls', () => {
     const input = trip([node('a', '09:00', '10:30'), node('b', '10:00', '11:00')]);
     expect(categories(input)).toContain('time_overlap');
     const output = applyOptimizeOps(input, [{ type: 'retime', nodeId: 'b', startTime: time('10:30'), endTime: time('11:30') }]);
-    const result = verifyScheduleCandidate(input, output);
-    expect(result.proof).toMatchObject({ blockedCountBefore: 1, blockedCountAfter: 0, scoreDelta: 40 });
+    const result = verifyScheduleCandidate(input, output, { travelMinutes: { a: { b: 0 } } });
+    expect(result.proof).toMatchObject({ blockedCountBefore: 1, blockedCountAfter: 0, scoreDelta: 30 });
     expect(shouldAcceptCandidate(result)).toBe(true);
     expect(input.nodes[1].startTime).toBe(time('10:00'));
   });
@@ -212,15 +212,54 @@ describe('schedule operations and verified pitfalls', () => {
     expect(verifyScheduleCandidate(input, output, facts).hardViolations).toEqual([]);
   });
 
-  it('weights the worst two days so an empty day cannot hide a punishing one', () => {
+  it('does not dilute the six checks with empty days', () => {
     const full = [node('long', '08:00', '20:00')];
     const single = computeComfortScoreV2(trip(full));
     const weekend = computeComfortScoreV2(trip(full, tuesday));
-    expect(single).toBeLessThan(20);
-    expect(weekend).toBe(Math.round(single * 0.7 + 100 * 0.3));
+    expect(evaluateSchedule(trip(full)).bars).toEqual([100, null, 50, 50, 0, 100]);
+    expect(single).toBe(75);
+    expect(weekend).toBe(single);
     expect(computeComfortScoreV2(trip(full, '2026-08-16'))).toBe(weekend);
     const twoHardDays = [...full, node('extra', '08:00', '18:00', { startTime: time('08:00', tuesday), endTime: time('18:00', tuesday) })];
-    expect(computeComfortScoreV2(trip(twoHardDays, '2026-08-16'))).toBeLessThan(weekend);
+    expect(computeComfortScoreV2(trip(twoHardDays, '2026-08-16'))).toBe(weekend);
+  });
+
+  it('scores the same six rounded metrics in core, map refresh, saved analysis and proof', () => {
+    const input = trip([
+      node('a', '09:00', '09:30'), node('b', '10:00', '10:30'), node('c', '10:35', '11:00'),
+      node('meal', '11:30', '12:30', { type: NodeType.DINING }),
+      node('d', '13:00', '13:30'), node('tea', '14:00', '14:30', { type: NodeType.DINING }),
+    ]);
+    const core = buildCoreInsight(input, context);
+    expect(core.comfort.bars).toEqual([100, 60, 100, 100, 100, 100]);
+    expect(core.comfort.score).toBe(92);
+    expect(core.analysis.comfortScore).toBe(92);
+    expect(computeComfortScoreV2(input)).toBe(92);
+    expect(verifyScheduleCandidate(input, input).proof.scoreAfter).toBe(92);
+    const refreshed = mergeInsightEnrichments(core, input, {
+      routes: [{ fromNodeId: 'b', toNodeId: 'c', durationMinutes: 4, confidence: 'high', source: 'tencent_map' }],
+    });
+    expect(refreshed.comfort.bars).toEqual([100, 100, 100, 100, 100, 100]);
+    for (const insight of [core, refreshed, buildCoreInsight(trip([train]), context)]) {
+      const total = insight.comfort.bars!.reduce<number>((sum, bar, index) => sum + (bar ?? 100) * [30, 20, 20, 10, 10, 10][index], 0);
+      expect(insight.analysis.comfortScore).toBe(Math.round(total / 100));
+      expect(insight.comfort.score).toBe(insight.analysis.comfortScore);
+    }
+  });
+
+  it('requests missing locations only for real stops without coordinates or geocoding', () => {
+    const blank = { location: '' };
+    const input = trip([
+      node('rest', '08:00', '08:45', { ...blank, type: NodeType.FREE_TIME }),
+      node('lake', '09:00', '10:00', { ...blank, latitude: 30, longitude: 120 }),
+      node('lunch', '11:30', '12:00', { ...blank, type: NodeType.DINING }),
+      node('missing', '13:30', '14:00', blank),
+    ]);
+    const core = buildCoreInsight(input, context);
+    expect(core.recommendations.filter(r => r.kind === 'complete_location').flatMap(r => r.affectedNodeIds)).toEqual(['missing']);
+    const merged = mergeInsightEnrichments(core, input, { places: [{ nodeId: 'missing', latitude: 30, longitude: 120,
+      source: 'tencent_map', confidence: 'high' }] });
+    expect(merged.recommendations.some(r => r.kind === 'complete_location')).toBe(false);
   });
 
   it('uses local Monday closure and adverse forecast only for verified outdoor exposure', () => {

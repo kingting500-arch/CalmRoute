@@ -2,6 +2,8 @@ import type { SupportedLocale } from './locale';
 
 export type PlanningMood = 'slow' | 'culture' | 'food' | 'nature';
 export interface PlanningAnchor {
+  /** Anchors are fixed. Older saved profiles may omit this explicit marker. */
+  locked?: true;
   dayIndex: number;
   kind: 'arrival' | 'departure' | 'activity';
   title: string;

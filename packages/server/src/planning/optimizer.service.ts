@@ -1,7 +1,8 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import {
-  applyOptimizeOps, CalmProof, compareTripNodes, computeComfortScoreV2, evaluateSchedule, NodeType, OptimizeOp,
-  OptimizeRequest, ScheduleFacts, shouldAcceptCandidate, TripNode, TripSnapshot, verifyScheduleCandidate,
+  applyOptimizeOps, CalmProof, CalmProofSchema, compareTripNodes, departureFloor, evaluateSchedule, groupDays,
+  mealWindow, minuteOfDay, NodeType, OptimizeOp, OptimizeRequest, ScheduleFacts, shouldAcceptCandidate,
+  TripNode, TripSnapshot, verifyScheduleCandidate,
 } from '@huaixu/shared';
 import { AnalysisService, TripWithNodes } from '../analysis/analysis.service';
 import { CpaAdapter, providerFailure } from './cpa.adapter';
@@ -12,6 +13,7 @@ import { dayKey, isCommute, isLocked, isStop, routeBetween } from './schedule-ut
 import { solverCandidate } from './solver';
 import { OptimizationStore, ReportStage } from './optimization.store';
 import { demoRouteFacts } from './demo-fixtures';
+import { optimizationDiff } from './optimization-diff';
 
 export type OptimizeOptions = OptimizeRequest;
 
@@ -48,32 +50,33 @@ function legs(snapshot: TripSnapshot) {
 
 // Do not turn a missing edge into a zero-minute shortcut, or trade verified
 // routes for estimates to obtain a better score.
-function hasRouteRegression({ before, facts, baseline }: ScheduleContext, after: TripSnapshot, proof: CalmProof) {
+function routeRegression({ before, facts, baseline }: ScheduleContext, after: TripSnapshot, proof: CalmProof) {
   const original = legs(before);
   const updated = legs(after);
-  if (updated.size && proof.routingCoverageRatio < baseline.routingCoverageRatio) return true;
   for (const node of after.nodes) {
     const leg = updated.get(node.id);
     if (!leg) continue;
     const { from, transfers } = leg;
     const { minutes, verified } = routeBetween(from, node, facts, before.metadata?.preferredTransport);
-    if (original.get(node.id)?.from.id !== from.id && minutes == null) return true;
+    if (original.get(node.id)?.from.id !== from.id && minutes == null) return [from.id, node.id];
+    if (!verified && proof.routingCoverageRatio < baseline.routingCoverageRatio) return [from.id, node.id];
     // A large enough gap in T1 does not prove that a visible transit slot
     // describes the new edge. Don't accept a model that only moves the visit.
     if (transfers.length === 1) {
       const { startTime, endTime, metadata } = transfers[0];
       if ((metadata.fromNodeId != null && metadata.fromNodeId !== from.id)
-        || (metadata.toNodeId != null && metadata.toNodeId !== node.id)) return true;
+        || (metadata.toNodeId != null && metadata.toNodeId !== node.id)) return [from.id, node.id];
       if (verified && minutes != null && minutes > 0 && ((Date.parse(endTime) - Date.parse(startTime)) !== minutes * 60_000
-        || (metadata.durationMinutes != null && metadata.durationMinutes !== minutes))) return true;
+        || (metadata.durationMinutes != null && metadata.durationMinutes !== minutes))) return [from.id, node.id];
     }
   }
-  return false;
 }
 
-function meaningful(proof: CalmProof) {
-  return proof.scoreDelta > 0 || proof.blockedCountBefore > 0 || proof.commuteMinutesSaved > 0;
+export function meaningful(proof: CalmProof) {
+  return proof.scoreDelta > 0 || proof.blockedCountAfter < proof.blockedCountBefore || proof.commuteMinutesSaved > 0;
 }
+
+export type VerificationIssue = { code: 'route' | 'commute' | 'backtracking' | 'comfort' | 'day' | 'start' | 'meal' | 'missing'; nodeIds: string[] };
 
 @Injectable()
 export class OptimizerService {
@@ -85,32 +88,62 @@ export class OptimizerService {
     private readonly store?: OptimizationStore,
   ) {}
 
-  async prepare(trip: TripWithNodes, pace?: OptimizeOptions['pace']): Promise<ScheduleContext> {
+  async prepare(trip: TripWithNodes, pace?: OptimizeOptions['pace'], savedFacts?: ScheduleFacts): Promise<ScheduleContext> {
     const before = this.analysis.toSnapshot(trip);
     const requested = pace ?? before.metadata?.pace;
     const normalized = requested === 'compact' || requested === 'packed' ? 'packed' : requested === 'relaxed' ? 'relaxed' : 'balanced';
     before.metadata = { ...before.metadata, pace: normalized };
-    const facts = trip.origin === 'demo' ? demoRouteFacts(before) : await this.collector.collect(before);
+    const facts = savedFacts ?? (trip.origin === 'demo' ? demoRouteFacts(before) : await this.collector.collect(before));
     const baseline = evaluateSchedule(before, facts);
-    baseline.score = computeComfortScoreV2(before, facts);
     return { before, baseline, facts, demo: trip.origin === 'demo' || before.metadata.planningSource === 'demo' };
   }
 
-  verify(context: ScheduleContext, candidate: TripSnapshot, source: CalmProof['engineSource']) {
+  inspect(context: ScheduleContext, candidate: TripSnapshot, source: CalmProof['engineSource'], local = false) {
     const { before, facts } = context;
     const verified = verifyScheduleCandidate(before, candidate, facts, source);
     const { proof } = verified;
-    if (!shouldAcceptCandidate(verified) || proof.commuteMinutesSaved < 0
-      || proof.backtrackIndexAfter > proof.backtrackIndexBefore || hasRouteRegression(context, candidate, proof)) return null;
+    const issues: VerificationIssue[] = [];
+    if (proof.scoreDelta < 0) issues.push({ code: 'comfort', nodeIds: [] });
+    if (proof.commuteMinutesSaved < 0) issues.push({ code: 'commute', nodeIds: [] });
+    if (proof.backtrackIndexAfter > proof.backtrackIndexBefore) issues.push({ code: 'backtracking', nodeIds: [] });
+    const route = routeRegression(context, candidate, proof);
+    if (route) issues.push({ code: 'route', nodeIds: route });
     const existing = new Map(before.nodes.map(node => [node.id, node]));
+    const floors = new Map([...groupDays(before.nodes, before.timeZone)].map(([date, day]) => [date, departureFloor(before, day)]));
     for (const node of candidate.nodes) {
       const old = existing.get(node.id);
-      if (!old || dayKey(node.startTime, before.timeZone) !== dayKey(old.startTime, before.timeZone)
-        || dayKey(node.endTime, before.timeZone) !== dayKey(old.endTime, before.timeZone)) return null;
+      const date = dayKey(node.startTime, before.timeZone);
+      if (!old || date !== dayKey(old.startTime, before.timeZone)
+        || dayKey(node.endTime, before.timeZone) !== dayKey(old.endTime, before.timeZone)) {
+        issues.push({ code: 'day', nodeIds: [node.id] });
+        continue;
+      }
+      if (isLocked(old) || (old.startTime === node.startTime && old.endTime === node.endTime)) continue;
+      const start = minuteOfDay(node.startTime, before.timeZone);
+      if ((isStop(node) || isCommute(node)) && start < floors.get(date)! && Date.parse(node.startTime) < Date.parse(old.startTime)) {
+        issues.push({ code: 'start', nodeIds: [node.id] });
+      }
+      const meal = mealWindow(old, before.timeZone);
+      if (meal && (start < meal.open || start > meal.latestStart || minuteOfDay(node.endTime, before.timeZone) > meal.close)) {
+        issues.push({ code: 'meal', nodeIds: [node.id] });
+      }
     }
     const retained = new Set([...candidate.nodes, ...(candidate.backupNodes ?? [])].map(node => node.id));
-    if (before.nodes.some(node => !retained.has(node.id) && !isCommute(node))) return null;
-    return { candidate, proof, pitfalls: verified.pitfalls };
+    const missing = before.nodes.filter(node => !retained.has(node.id) && !isCommute(node));
+    if (missing.length) issues.push({ code: 'missing', nodeIds: missing.map(n => n.id) });
+    // Local edits may leave unrelated pre-existing conflicts in place. Matching
+    // identities prevents trading a closure for a new missed train at equal count.
+    const acceptable = local ? CalmProofSchema.safeParse(proof).success && proof.blockedCountAfter <= proof.blockedCountBefore
+      && verified.hardViolations.every(item => item.category !== 'locked_node' && item.category !== 'invalid_schedule'
+        && context.baseline.pitfalls.some(p => p.severity === 'blocking' && p.date === item.date
+          && p.category === item.category && p.nodeIds.join('|') === item.nodeIds.join('|')))
+      : shouldAcceptCandidate(verified);
+    return { ...verified, candidate, issues, valid: acceptable && !issues.length };
+  }
+
+  verify(context: ScheduleContext, candidate: TripSnapshot, source: CalmProof['engineSource'], local = false) {
+    const result = this.inspect(context, candidate, source, local);
+    return result.valid ? result : null;
   }
 
   verifyOps(context: ScheduleContext, ops: OptimizeOp[], source: 'solver' | 'llm_verified') {
@@ -189,8 +222,12 @@ export class OptimizerService {
         return { ...result, ...verifiedReasons(payload, result.proof, locale, before.nodes.map(node => node.title)) };
       }, locale, 'optimize', trip.userId);
     await report?.('verifying');
-    const winner = value && (!solver || value.proof.scoreAfter >= solver.proof.scoreAfter * 0.97) ? value : solver;
-    const candidate = winner?.candidate ?? before;
+    const addsWarning = value && solver && value.pitfalls.some(item =>
+      (item.category === 'rest_window' || item.category === 'day_overload')
+      && !solver.pitfalls.some(p => p.category === item.category && p.date === item.date));
+    const winner = value && (!solver || (!addsWarning && value.proof.scoreAfter >= solver.proof.scoreAfter * 0.97)) ? value : solver;
+    const { ops, changes } = optimizationDiff(before, winner?.candidate ?? before, locale);
+    const candidate = applyOptimizeOps(before, ops, facts);
     const proof = verifyScheduleCandidate(before, candidate, facts, winner?.proof.engineSource ?? 'no_significant_change').proof;
     const explanation = value && winner === value
       ? { reasons: value.reasons, explanationSource: value.explanationSource }
@@ -198,7 +235,7 @@ export class OptimizerService {
     return {
       tripId: trip.id, expectedRevision: before.revision, source: proof.engineSource, proof,
       before: baseline, after: winner ? evaluateSchedule(candidate, facts) : baseline,
-      ops: winner?.ops ?? [], candidate, ...explanation, ...info,
+      ops, changes, candidate, facts, ...explanation, ...info,
       ...(value && value !== winner ? { aiDegradedReason: 'MODEL_BELOW_SOLVER' } : {}),
     };
   }

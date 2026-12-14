@@ -119,7 +119,7 @@ describe('12 end-to-end schedule pitfalls', () => {
   it('04 reserves buffer on top of travel, not instead of it', async () => {
     const result = await setup([stop('a', '10:00', '11:20'), train], { minutes: 20 }).run();
     expect(result.before.pitfalls[0].category).toBe('missing_buffer');
-    expect(result.proof.scoreDelta).toBe(20);
+    expect(result.proof.scoreDelta).toBe(5); // One of two rest checks.
     expect(result.after.pitfalls).toEqual([]);
   });
 
@@ -149,7 +149,7 @@ describe('12 end-to-end schedule pitfalls', () => {
     fetch.mockResolvedValueOnce(sse({ ops: [{ type: 'to_backup', nodeId: 's1' }] }));
     const result = await run();
     expect(result.source).toBe('solver');
-    expect(result.proof.scoreDelta).toBe(35);
+    expect(result.proof.scoreDelta).toBe(15); // One of two feasibility checks.
     expect(result.candidate.backupNodes?.map(n => n.id)).toEqual(['museum']);
     expect(JSON.parse(JSON.parse(String(fetch.mock.calls[0][1]?.body)).input).warnings[0].category).toBe('attraction_closed');
   });
@@ -208,7 +208,7 @@ describe('12 end-to-end schedule pitfalls', () => {
     const input = JSON.parse(JSON.parse(String(fetch.mock.calls[0][1]?.body)).input);
     expect(input).toMatchObject({ locale: 'zh-TW', weather: [{ adverse: true }] });
     expect(getForecast).toHaveBeenCalledOnce();
-    expect(result.proof).toMatchObject({ scoreDelta: 45, weatherCoverage: 'complete' });
+    expect(result.proof).toMatchObject({ scoreBefore: 63, scoreAfter: 97, scoreDelta: 34, weatherCoverage: 'complete' });
     expect(result.after.pitfalls.map(item => item.category)).toEqual(['weather_exposure']);
     expect(result.reasons[0]).toContain('舒適度');
   });
@@ -290,7 +290,7 @@ describe('hybrid selection and provider failures', () => {
       expect(result.reasons[0]).not.toBe(reason);
     });
 
-  it('keeps a better solver when the AI improves baseline but misses the 3% score threshold', async () => {
+  it('keeps a better solver when the AI improves baseline but introduces a late finish', async () => {
     const { run, fetch } = setup(zigzag, { minutes: detour, ai: true });
     fetch.mockResolvedValueOnce(sse({ ops: [move, { type: 'retime', nodeId: 's1', startTime: time('21:00'), endTime: time('22:00') }] }));
     expect(await run()).toMatchObject({ source: 'solver', aiDegradedReason: 'MODEL_BELOW_SOLVER', proof: { scoreAfter: 100 } });

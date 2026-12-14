@@ -108,7 +108,7 @@ describe('verified natural-language adjustment previews and application', () => 
     const preview = await propose();
     expect(preview).toMatchObject({
       source: 'llm_verified', providerStatus: 'available', model: 'gpt-5.6-luna',
-      proof: { scoreBefore: 90, scoreAfter: 100, blockedCountAfter: 0, engineSource: 'llm_verified' },
+      proof: { scoreBefore: 97, scoreAfter: 100, blockedCountAfter: 0, engineSource: 'llm_verified' },
       changes: [{ nodeId: 'museum', after: { startTime: at('09:30').toISOString() } }],
     });
     expect(trip.nodes[0].startTime).toEqual(at('07:00'));

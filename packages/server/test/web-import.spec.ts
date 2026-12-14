@@ -55,13 +55,40 @@ it('checks both place and quote, trusts only map coordinates and preserves the c
     draftId: 'draft', source: 'ai', locale: 'zh-TW',
     rows: [
       { title: '西湖', start: '08:00', end: '10:00', timeEstimated: false, confidence: 'high', latitude: 30.2, longitude: 120.2 },
-      { title: '灵隐寺', start: '10:20', end: '11:20', timeEstimated: true, confidence: 'low' },
+      { title: '灵隐寺', start: '10:20', end: '11:20', timeEstimated: false, confidence: 'low' },
     ],
   });
   expect(result.rows[1]).not.toHaveProperty('longitude');
   expect(result).not.toHaveProperty('rawText');
+  expect(result).not.toHaveProperty('suggestedStartDate');
   expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
   expect(draft.create.mock.calls[0][0].data).toMatchObject({ userId: 'u', rawText: text, extracted: result.rows });
+});
+
+it.each([false, true])('suggests tomorrow and carries a booked return train through confirmation (AI configured: %s)', async configured => {
+  const { service, cpa } = fixture(configured);
+  const text = '明天杭州一日游\n上午09:00西湖\n晚上18:00杭州东站高铁返程（已买票不能改）';
+  cpa.complete.mockResolvedValue({ text: JSON.stringify({ stops: [
+    { title: '西湖', quote: '西湖' },
+    { title: '杭州东站', quote: '杭州东站', type: 'TRANSPORT', isLocked: true },
+  ] }) });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date('2026-12-13T16:30:00Z'));
+    const result = await service.extract('owner', { text });
+    expect(result).toMatchObject({
+      source: configured ? 'ai' : 'rules', suggestedStartDate: '2026-12-15',
+      rows: [
+        { title: '西湖', isLocked: false, timeEstimated: false },
+        { type: 'TRANSPORT', start: '18:00', isLocked: true, timeEstimated: false },
+      ],
+    });
+    const confirmed = await service.commit('owner', { draftId: result.draftId, rows: result.rows, startDate: result.suggestedStartDate! });
+    expect(confirmed.trip.nodes![1]).toMatchObject({ startTime: '2026-12-15T10:00:00.000Z', metadata: { locked: true } });
+    expect(JSON.stringify(confirmed)).not.toContain('已买票不能改');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('scopes every stop to the pasted city even when the model omits the heading', async () => {
@@ -158,8 +185,9 @@ it('validates HTTP payloads and commits confirmed locks and overlaps for diagnos
     expect(map.getPlaces.mock.calls[0][0]).toContainEqual(
       expect.objectContaining({ region: '杭州', endpoint: { title: '灵隐寺' } }),
     );
-    const text = '09:00-11:00 西湖\n10:00-12:00 断桥\nD2 23:10-24:00 酒店';
-    const { rows, draftId }: ImportDraft = (await post('extract').send({ text }).expect(201)).body;
+    const text = '2026-12-10\n09:00-11:00 西湖\n10:00-12:00 断桥\nD2 23:10-24:00 酒店';
+    const { rows, draftId, suggestedStartDate }: ImportDraft = (await post('extract').send({ text }).expect(201)).body;
+    expect(suggestedStartDate).toBe('2026-12-10');
     const commit = { draftId, startDate: '2026-12-10', destination: '杭州', rows };
     for (const change of [{ start: '25:00' }, { dayIndex: 0 }, { end: '08:00' }, { isLocked: 'true' }, { latitude: 23 }, { notes: 'private' }]) {
       await post('commit').send({ ...commit, rows: [{ ...rows[0], ...change }] }).expect(400);

@@ -4,6 +4,12 @@ import type { TripNode } from './node';
 import type { TravelPace } from './trip';
 
 const engineSources = ['llm_verified', 'solver', 'no_significant_change'] as const;
+export type ComfortBars = [
+  feasibility: number | null, transit: number | null, pace: number | null,
+  rest: number | null, meals: number | null, conditions: number | null,
+];
+export const COMFORT_WEIGHTS = [30, 20, 20, 10, 10, 10] as const;
+
 export interface CalmProof {
   scoreBefore: number;
   scoreAfter: number;
@@ -36,14 +42,15 @@ export interface PitfallItem {
 }
 
 /** A move targets another stop on the same local day. All windows are RFC 3339 instants. */
-export type OptimizeOp =
+export type OptimizeOp = (
   | { type: 'move'; nodeId: string; beforeNodeId: string; afterNodeId?: never }
   | { type: 'move'; nodeId: string; afterNodeId: string; beforeNodeId?: never }
-  | { type: 'retime'; nodeId: string; startTime: string; endTime: string }
+  | { type: 'retime'; nodeId: string; startTime: string; endTime: string; sortOrder?: number }
   | { type: 'to_backup'; nodeId: string }
   | { type: 'insert'; node: TripNode; afterNodeId?: string }
   | { type: 'replace'; nodeId: string; node: TripNode }
-  | { type: 'set_pace'; pace: TravelPace };
+  | { type: 'set_pace'; pace: TravelPace }
+) & { /** Final per-node targets are simultaneous, without implicit cascades. */ final?: true };
 
 export type TravelTimeMatrix = Readonly<Record<string, Readonly<Record<string, number>>>>;
 export type TravelTimeLookup = (fromNodeId: string, toNodeId: string) => number | null | undefined;
@@ -88,6 +95,7 @@ function validNode(value: unknown): boolean {
 
 function validOp(value: unknown): value is OptimizeOp {
   if (!record(value)) return false;
+  if (value.final !== undefined && (value.final !== true || value.type === 'move' || value.type === 'set_pace')) return false;
   if (value.type === 'set_pace') return id(value.pace) && ['relaxed', 'balanced', 'packed'].includes(value.pace);
   if (value.type === 'insert') return validNode(value.node) && (value.afterNodeId === undefined || id(value.afterNodeId));
   if (!id(value.nodeId)) return false;
@@ -95,7 +103,7 @@ function validOp(value: unknown): value is OptimizeOp {
     case 'move':
       return (id(value.beforeNodeId) && value.afterNodeId === undefined)
         || (id(value.afterNodeId) && value.beforeNodeId === undefined);
-    case 'retime': return validWindow(value);
+    case 'retime': return validWindow(value) && (value.sortOrder === undefined || Number.isInteger(value.sortOrder));
     case 'replace': return validNode(value.node);
     case 'to_backup': return true;
     default: return false;

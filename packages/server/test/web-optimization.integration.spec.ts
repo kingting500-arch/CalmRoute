@@ -225,13 +225,64 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     for (const invalid of [[], [-1], [0, 0], [99]]) await apply(invalid).expect(400);
     await apply([1]).expect(409);
     expect((await trip(optimization.tripId)).revision).toBe(1);
-    const { body } = await apply([1, 0]).expect(201);
-    expect(body.optimization.appliedOps).toEqual(optimization.appliedOps.slice(0, 2));
+    // All three reordered visits must move together. Leave dinner unchecked.
+    const changeIds = optimization.changes!.filter(c => c.type === 'reorder').map(c => c.id);
+    const preview = (await post(path(optimization) + '/preview', { changeIds, locale: 'en' }).expect(201)).body;
+    expect(preview).toMatchObject({ valid: true, blockers: [] });
+    const { body } = await apply([2, 1, 0]).expect(201);
+    expect(body.optimization.appliedOps).toEqual(optimization.appliedOps.slice(0, 3));
+    expect(body.optimization.proof).toEqual(preview.proof);
     expect(body.optimization.proof.blockedCountAfter).toBe(0);
     expect(body.optimization.afterSnapshot).not.toEqual(optimization.afterSnapshot);
     expect(body.optimization.verifiedReasons[0]).toContain(String(body.optimization.proof.scoreAfter));
     expect((await trip(optimization.tripId)).revision).toBe(2);
   });
+
+  it('previews with the original routing facts, protects ownership and explains closure conflicts on both apply APIs', async () => {
+    const { optimization } = await clone();
+    const url = path(optimization);
+    const original = await trip(optimization.tripId);
+    const saved = (await get(url).expect(200)).body;
+    const museum = original.nodes.find(n => n.title.includes('博物馆'))!;
+    const ids = optimization.changes!.map(c => c.id);
+    const changeIds = ids.filter(id => id !== museum.id);
+    const request = { changeIds, locale: 'zh-CN' };
+    await post(url + '/preview', request, stranger).expect(404);
+    for (const invalid of [{}, { changeIds: ['unknown'] }, { changeIds: [ids[0], ids[0]] }, { ...request, locale: 'xx' }]) {
+      await post(url + '/preview', invalid).expect(400);
+    }
+    const preview = (await post(url + '/preview', request).expect(201)).body;
+    expect(preview.valid).toBe(false);
+    expect(preview.blockers[0]).toContain('保留「' + museum.title + '」会重新触发周一闭馆冲突');
+    expect(preview.proof.blockedCountAfter).toBeGreaterThan(0);
+    const selectedOpIndices = ids.flatMap((id, index) => id === museum.id ? [] : [index]);
+    for (const selection of [{ changeIds }, { selectedOpIndices }]) {
+      const rejected = await post(url + '/apply', { ...selection, locale: 'zh-CN', expectedRevision: 1 }).expect(409);
+      expect(rejected.body).toEqual({ ...preview, message: preview.blockers[0] });
+    }
+    expect(await trip(optimization.tripId)).toEqual(original);
+    expect(await db.tripChange.count({ where: { tripId: original.id } })).toBe(0);
+    expect((await get(url)).body).toEqual(saved);
+    const applied = await post(url + '/apply', { expectedRevision: 1, changeIds: ids }).expect(201);
+    expect(applied.body.optimization.proof).toEqual(optimization.proof);
+    await post(url + '/preview', request).expect(409);
+  });
+
+  it.each(['下午轻松点', '第二天下午留白喝茶，17:10 高铁别动', '轻松一点', '少走路', '晚点出门'])(
+    'applies the local adjustment %s on a fresh clone, preserving the exact lock', async text => {
+      const { optimization } = await clone();
+      const original = await trip(optimization.tripId);
+      const train = original.nodes.find(n => n.title.includes('高铁'))!;
+      const service = new AdjustmentService(db, {} as never, {} as never, app.get(OptimizerService));
+      const preview = await service.propose(original.id, original.userId, 1, 'text', 'try-demo', '2026-12-15', undefined, text);
+      expect(preview.proof!.blockedCountAfter).toBeLessThanOrEqual(preview.proof!.blockedCountBefore);
+      const result = await service.apply(original.id, preview.id, original.userId, 1);
+      expect(result.resultRevision).toBe(2);
+      const updated = await trip(original.id);
+      expect(updated.nodes).toContainEqual(train);
+      expect(updated.nodes.slice(0, 6)).toEqual(original.nodes.slice(0, 6));
+      if (text.includes('喝茶')) expect(updated.nodes.some(node => node.title === '留白喝茶')).toBe(true);
+    });
 
   it('allows a single concurrent apply and restores the exact original nodes, including a backed-up visit', async () => {
     const { optimization } = await clone();

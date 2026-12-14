@@ -54,6 +54,8 @@ export interface TripOptimization {
   proof: CalmProof | null;
   /** Proposed operations while pending, accepted operations once applied. */
   appliedOps: OptimizeOp[];
+  /** One final, localized change per affected node, in proposal order. */
+  changes?: OptimizationChange[];
   reasons: string[];
   verifiedReasons: string[];
   acceptedAt: string | null;
@@ -62,8 +64,29 @@ export interface TripOptimization {
   updatedAt: string;
 }
 
+export interface OptimizationChange {
+  id: string;
+  nodeId: string;
+  type: 'to_backup' | 'reorder' | 'retime' | 'replace' | 'insert_rest' | 'insert';
+  description: string;
+}
+
+export interface PreviewOptimizationRequest {
+  changeIds: string[];
+  locale?: SupportedLocale;
+}
+
+export interface OptimizationPreview {
+  proof: CalmProof;
+  valid: boolean;
+  blockers: string[];
+}
+
 export interface ApplyOptimizationRequest {
   expectedRevision: number;
+  locale?: SupportedLocale;
+  /** IDs from changes. Omit selectedOpIndices when using this field. */
+  changeIds?: string[];
   /** Zero-based indices in appliedOps. The server retains the proposal order. */
   selectedOpIndices?: number[];
 }

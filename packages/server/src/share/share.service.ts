@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { CalmProof, CalmProofSchema, ShareForkResponse, ShareView } from '@huaixu/shared';
-import { Prisma } from '@prisma/client';
+import { CalmProof, CalmProofSchema, NodeType, ShareForkResponse, ShareView } from '@huaixu/shared';
+import { Prisma, type TripNode } from '@prisma/client';
 import { AnalysisService } from '../analysis/analysis.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { jsonObject, serializeTrip, tripNodeOrderBy } from '../prisma/mappers';
@@ -31,8 +31,22 @@ function publicProof(raw: unknown): CalmProof | null {
   };
 }
 
-function forkMetadata(value: Prisma.JsonValue, ids: Map<string, string>) {
-  const data = jsonObject(value);
+const publicPlaceTypes = new Set<string>([NodeType.ATTRACTION, NodeType.DINING, NodeType.TRANSPORT, NodeType.FREE_TIME]);
+
+/** Apply the same location allowlist to the public response and the independent copy. */
+function publicPlace({ type, latitude, longitude }: Pick<TripNode, 'type' | 'latitude' | 'longitude'>, data: Record<string, unknown>) {
+  if (!publicPlaceTypes.has(type)) return {};
+  const metadata: Record<string, string> = {};
+  for (const key of ['source', 'placeId', 'checkedAt']) {
+    if (typeof data[key] === 'string') metadata[key] = data[key];
+  }
+  return {
+    ...(latitude != null && longitude != null && { latitude, longitude }),
+    ...(Object.keys(metadata).length > 0 && { metadata }),
+  };
+}
+
+function forkMetadata(data: Record<string, unknown>, ids: Map<string, string>) {
   const result: Record<string, Prisma.InputJsonValue> = {};
   for (const key of ['locked', 'isLocked', 'fixedAnchor', 'isBuffer', 'isCommute', 'outdoor', 'isOutdoor']) {
     if (typeof data[key] === 'boolean') result[key] = data[key];
@@ -99,9 +113,10 @@ export class ShareService {
       status: serialized.status,
       metadata: publicMetadata(trip.metadata),
       comfortScore: analysis.comfortScore,
-      nodes: serialized.nodes!.map(({ id, tripId, type, title, location, startTime, endTime, sortOrder }) => ({
-        id, tripId, type, title, location, startTime, endTime, sortOrder,
-      })),
+      nodes: serialized.nodes!.map(node => {
+        const { id, tripId, type, title, location, startTime, endTime, sortOrder } = node;
+        return { id, tripId, type, title, location, startTime, endTime, sortOrder, ...publicPlace(node, node.metadata) };
+      }),
     };
 
     return { trip: publicTrip, proof: publicProof(optimizations?.[0]?.proof), analysis, overview, user: { nickname, avatarUrl } };
@@ -109,18 +124,21 @@ export class ShareService {
 
   async fork(token: string, userId: string): Promise<ShareForkResponse> {
     const source = await this.sharedTrip(token);
-    // A fork must not reveal private notes or exact coordinates omitted by the public view.
     const ids = new Map(source.nodes.map(node => [node.id, randomUUID()]));
     const copy = await this.prisma.trip.create({
       data: {
         userId, origin: 'share_fork', title: source.title, destination: source.destination,
         startDate: source.startDate, endDate: source.endDate, timeZone: source.timeZone,
         coverImage: source.coverImage, metadata: publicMetadata(source.metadata),
-        nodes: { create: source.nodes.map(node => ({
-          id: ids.get(node.id), type: node.type, title: node.title, location: node.location,
-          startTime: node.startTime, endTime: node.endTime, sortOrder: node.sortOrder,
-          metadata: forkMetadata(node.metadata, ids),
-        })) },
+        nodes: { create: source.nodes.map(node => {
+          const data = jsonObject(node.metadata);
+          const { metadata, ...coordinates } = publicPlace(node, data);
+          return {
+            id: ids.get(node.id), type: node.type, title: node.title, location: node.location,
+            startTime: node.startTime, endTime: node.endTime, sortOrder: node.sortOrder,
+            ...coordinates, metadata: { ...forkMetadata(data, ids), ...metadata },
+          };
+        }) },
       },
       include: { nodes: { orderBy: tripNodeOrderBy() } },
     });

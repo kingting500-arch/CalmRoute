@@ -1,7 +1,7 @@
 import { TripMetadata } from './trip';
 import { TripNode } from './node';
 import { TripAnalysis, TripOverview } from './analysis';
-import type { PitfallItem } from './optimization';
+import type { ComfortBars, PitfallItem } from './optimization';
 
 export const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 export const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -95,6 +95,7 @@ export interface TripInsight {
   };
   comfort: {
     score: number | null;
+    bars?: ComfortBars;
     confidence: InsightConfidence;
   };
   analysis: TripAnalysis;

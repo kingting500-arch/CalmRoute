@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TripOptimization as Row } from '@prisma/client';
-import { CalmProofSchema, OptimizeRequest, OptStreamEvent, TripOptimization, TripSnapshot } from '@huaixu/shared';
+import { CalmProof, CalmProofSchema, OptimizeRequest, OptStreamEvent, ScheduleFacts, TripOptimization, TripSnapshot } from '@huaixu/shared';
 import { catchError, concat, exhaustMap, from, map, mergeMap, of, takeWhile, timer } from 'rxjs';
 import { PrismaService } from '../prisma/prisma.service';
 import type { OptimizerService } from './optimizer.service';
 import { json } from './planning.service';
+import { optimizationDiff } from './optimization-diff';
 
 type Preview = Awaited<ReturnType<OptimizerService['preview']>>;
 type Stage = OptStreamEvent['stage'];
@@ -21,14 +22,25 @@ function events(row: Pick<Row, 'progress' | 'updatedAt'>) {
   return history;
 }
 
+// Persist the input matrix alongside the pending proof. Checkbox previews must
+// not re-bill providers, update provider caches, or depend on process affinity.
+function proofData(row: Row) {
+  if (!row.proof) return { proof: null, verificationFacts: undefined };
+  const { verificationFacts, ...proof } = row.proof as unknown as CalmProof & { verificationFacts?: ScheduleFacts };
+  return { proof: CalmProofSchema.parse(proof), verificationFacts };
+}
+
 export function optimizationView(row: Row): TripOptimization {
   const beforeSnapshot = row.beforeSnapshot as unknown as TripSnapshot;
-  const proof = row.proof ? CalmProofSchema.parse(row.proof) : null;
+  const afterSnapshot = row.afterSnapshot as unknown as TripSnapshot | null;
+  const { proof } = proofData(row);
+  const locale = row.locale as TripOptimization['locale'];
+  const changes = afterSnapshot ? optimizationDiff(beforeSnapshot, afterSnapshot, locale).changes : [];
   return {
     id: row.id, tripId: row.tripId, idempotencyKey: row.idempotencyKey,
-    pace: row.pace as TripOptimization['pace'], locale: row.locale as TripOptimization['locale'],
+    pace: row.pace as TripOptimization['pace'], locale, changes,
     status: row.status as TripOptimization['status'], expectedRevision: beforeSnapshot.revision,
-    beforeSnapshot, afterSnapshot: row.afterSnapshot as unknown as TripSnapshot | null,
+    beforeSnapshot, afterSnapshot,
     engineSource: proof?.engineSource ?? null, proof, progress: events(row),
     appliedOps: row.appliedOps as unknown as TripOptimization['appliedOps'],
     reasons: row.reasons as string[], verifiedReasons: row.verifiedReasons as string[],
@@ -41,10 +53,14 @@ export function optimizationView(row: Row): TripOptimization {
 export class OptimizationStore {
   constructor(private readonly db: PrismaService) {}
 
-  async get(tripId: string, id: string, userId: string) {
+  async forPreview(tripId: string, id: string, userId: string) {
     const row = await this.db.tripOptimization.findFirst({ where: { id, tripId, userId } });
     if (!row) throw new NotFoundException('找不到这份优化方案');
-    return optimizationView(row);
+    return { record: optimizationView(row), facts: proofData(row).verificationFacts };
+  }
+
+  async get(tripId: string, id: string, userId: string) {
+    return (await this.forPreview(tripId, id, userId)).record;
   }
 
   // Keep the short event log in Postgres: an EventSource reconnect can land on
@@ -95,9 +111,9 @@ export class OptimizationStore {
     };
     const compute = async () => {
       try {
-        const result = await preview(report);
+        const { facts, ...result } = await preview(report);
         const saved = await client.tripOptimization.update({ where, data: {
-          afterSnapshot: json(result.candidate), engineSource: result.source, proof: json(result.proof),
+          afterSnapshot: json(result.candidate), engineSource: result.source, proof: json({ ...result.proof, verificationFacts: facts }),
           appliedOps: json(result.ops), reasons: result.reasons, verifiedReasons: result.reasons,
           progress: json([...history, event('done')]),
         } });

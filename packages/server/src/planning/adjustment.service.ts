@@ -4,7 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { jsonObject, serializeNode, tripNodeOrderBy } from '../prisma/mappers';
 import type { TripWithNodes } from '../analysis/analysis.service';
 import { json } from './planning.service';
-import { CalmProof, delayUnlockedNodes, NodeType, TripSnapshot } from '@huaixu/shared';
+import { CalmProof, delayUnlockedNodes, mealWindow, NodeType, ScheduleFacts, TripSnapshot, transferBuffer } from '@huaixu/shared';
 import { CandidateService } from './candidate.service';
 import { TencentMapProvider } from '../insights/providers/tencent-map.provider';
 import type { RouteRequest } from '../insights/providers/types';
@@ -12,7 +12,7 @@ import { EMPTY_PROFILE } from './interview-policy';
 import { AdjustmentAction, matchAdjustment } from './adjustment-policy';
 import { OptimizerService, ScheduleContext } from './optimizer.service';
 import { decodeOps, Locale, modelContext, summary, verifiedReasons } from './optimizer-model';
-import { dayKey, isLocked } from './schedule-utils';
+import { dayKey, isLocked, minuteOfDay, parseClock, routeBetween } from './schedule-utils';
 import { solverCandidate } from './solver';
 import { undoOptimizationChange } from './optimization-changes.service';
 
@@ -33,8 +33,8 @@ interface PreviewInfo {
 }
 const adjustmentReasons = {
   later: {
-    'zh-CN': '可调整的活动推迟一小时，保留固定安排。', 'zh-TW': '可調整的活動延後一小時，保留固定安排。',
-    en: 'Move flexible activities one hour later and keep fixed bookings in place.',
+    'zh-CN': '尽量晚一小时出门，保留固定安排和赶路时间。', 'zh-TW': '盡量晚一小時出門，保留固定安排和交通時間。',
+    en: 'Start up to an hour later while preserving bookings and travel time.',
   },
   relax: {
     'zh-CN': '减少游览安排，留出自由活动时间。', 'zh-TW': '減少參觀行程，留出自由活動時間。',
@@ -56,19 +56,48 @@ interface PreviewInput {
 const sameInput = (a: PreviewInput, b: PreviewInput) => a.action === b.action && a.selectedDate === b.selectedDate
   && a.nodeId === b.nodeId && a.fromTime === b.fromTime && a.text === b.text && (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN');
 
-export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'rest_afternoon', timeZone: string, selectedDate?: string): NodeChange[] {
+export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'rest_afternoon', timeZone: string,
+  selectedDate?: string, facts: ScheduleFacts = {}, tea = false, delayMinutes = 60): NodeChange[] {
   const day = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
   const mutable = nodes.filter(node => (!selectedDate || day(node.startTime) === selectedDate) && !fixed(node));
   const changes: NodeChange[] = [];
   if (action === 'later') {
-    for (const node of mutable) {
+    // Work backwards from bookings and closing times. Existing conflicts on
+    // another leg must neither force a fixed slot to move nor cancel a later start.
+    let nextShift = 0;
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i], next = nodes[i + 1];
+      if (!mutable.includes(node)) { nextShift = 0; continue; }
       const before = state(node);
-      const start = new Date(node.startTime.getTime() + 3600_000), end = new Date(node.endTime.getTime() + 3600_000);
+      const current = serializeNode(node);
+      const meal = mealWindow(current, timeZone);
+      const close = Math.min(parseClock(current.metadata.closeTime) ?? 1439, meal?.close ?? 1439);
+      let shift = Math.min(delayMinutes, close - minuteOfDay(before.endTime, timeZone));
+      if (meal) shift = Math.min(shift, meal.latestStart - minuteOfDay(before.startTime, timeZone));
+      if (next && day(next.startTime) === day(node.startTime)) {
+        const target = serializeNode(next);
+        const gap = (next.startTime.getTime() - node.endTime.getTime()) / 60000;
+        const needed = (routeBetween(current, target, facts).minutes ?? 0)
+          + transferBuffer(current, 'after') + transferBuffer(target, 'before');
+        shift = Math.min(shift, nextShift + Math.max(0, gap - needed));
+      }
+      nextShift = Math.max(0, Math.floor(shift));
+      if (!nextShift) continue;
+      const start = new Date(node.startTime.getTime() + nextShift * 60000), end = new Date(node.endTime.getTime() + nextShift * 60000);
       if (day(start) !== day(node.startTime) || day(end) !== day(node.endTime)) throw new BadRequestException('晚一小时会跨到下一天，请单独调整最后一站');
-      changes.push({ nodeId: node.id, before, after: { ...before, startTime: start.toISOString(), endTime: end.toISOString() } });
+      changes.unshift({ nodeId: node.id, before, after: { ...before, startTime: start.toISOString(), endTime: end.toISOString() } });
     }
-    const windows = nodes.map(node => { const change = changes.find(item => item.nodeId === node.id); return { start: Date.parse(change?.after.startTime || node.startTime.toISOString()), end: Date.parse(change?.after.endTime || node.endTime.toISOString()) }; }).sort((a, b) => a.start - b.start);
-    if (windows.some((item, index) => index > 0 && item.start < windows[index - 1].end)) throw new BadRequestException('晚出发会碰到固定安排或已有重叠，请单独调整；固定项目不会移动');
+    // A fully packed morning can still start later by spending less time
+    // at its first flexible attraction. Keep the end and at least 30 minutes.
+    for (const node of mutable) {
+      if (node.type !== NodeType.ATTRACTION || changes.some(item => item.nodeId === node.id)
+        || nodes.find(n => day(n.startTime) === day(node.startTime)) !== node) continue;
+      const delay = Math.min(delayMinutes, (node.endTime.getTime() - node.startTime.getTime()) / 60000 - 30);
+      if (delay <= 0) continue;
+      const before = state(node);
+      changes.push({ nodeId: node.id, before, after: { ...before, startTime: new Date(+node.startTime + delay * 60000).toISOString() } });
+    }
+    changes.sort((a, b) => Date.parse(a.before.startTime) - Date.parse(b.before.startTime));
   } else {
     const groups = new Map<string, TripNode[]>();
     for (const node of mutable.filter(item => item.type === NodeType.ATTRACTION)) groups.set(day(node.startTime), [...(groups.get(day(node.startTime)) || []), node]);
@@ -76,7 +105,7 @@ export function proposeChanges(nodes: TripNode[], action: 'later' | 'relax' | 'r
       const chosen = action === 'rest_afternoon' ? group.filter(node => Number(new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', hourCycle: 'h23' }).format(node.startTime)) >= 12) : group.length >= 2 ? [group[group.length - 1]] : [];
       for (const node of chosen) {
         const before = state(node);
-        changes.push({ nodeId: node.id, before, after: { ...before, title: '给自己留点空白', type: NodeType.FREE_TIME, location: '', latitude: null, longitude: null, notes: '原来的游览时段改为休息或自由活动，不必继续赶路。', metadata: { executionStatus: 'pending' } } });
+        changes.push({ nodeId: node.id, before, after: { ...before, title: tea ? '留白喝茶' : '给自己留点空白', type: NodeType.FREE_TIME, location: '', latitude: null, longitude: null, notes: '原来的游览时段改为休息或自由活动，不必继续赶路。', metadata: { executionStatus: 'pending', kind: 'rest' } } });
         const transfer = mutable.filter(n => n.type === NodeType.TRANSPORT && n.endTime <= node.startTime && day(n.startTime) === day(node.startTime)).reverse().find(n => n.title === `前往${node.title}`);
         if (transfer) changes.push({ nodeId: transfer.id, before: state(transfer), after: { ...state(transfer), title: '不用赶路的时间', type: NodeType.FREE_TIME, location: '', latitude: null, longitude: null, notes: '目的地已改为自由活动，这段通勤也留给自己。', metadata: { executionStatus: 'pending' } } });
       }
@@ -172,7 +201,7 @@ export class AdjustmentService {
       return { ...node, ...after, type: after.type as NodeType, metadata: jsonObject(after.metadata) };
     });
     if (pending.size) return null;
-    return this.optimizer.verify(context, { ...before, nodes }, source === 'llm_verified' ? source : 'solver');
+    return this.optimizer.verify(context, { ...before, nodes }, source === 'llm_verified' ? source : 'solver', true);
   }
 
   private diff(trip: TripWithNodes, candidate: TripSnapshot, date?: string) {
@@ -202,8 +231,11 @@ export class AdjustmentService {
     const date = command?.selectedDate ?? selectedDate;
     const context = await this.optimizer.prepare(trip);
     const { before, baseline, facts } = context;
-    const rules = (intent: NonNullable<typeof command>['action'], target?: string) =>
-      proposeChanges(trip.nodes, intent, trip.timeZone, target);
+    const rules = (intent: NonNullable<typeof command>['action'], target?: string) => {
+      const changes = proposeChanges(trip.nodes, intent, trip.timeZone, target, facts, /喝茶/.test(text));
+      if (intent !== 'later' || this.checkChanges(context, changes, 'rules')) return changes;
+      return proposeChanges(trip.nodes, intent, trip.timeZone, target, facts, false, 30);
+    };
     let info: Omit<PreviewInfo, 'source'> = {};
     if (action === 'text') {
       const instructions = [

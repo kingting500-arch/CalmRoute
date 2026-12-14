@@ -3,6 +3,7 @@ import type { ModelSelection } from './cpa.adapter';
 import { preserveAnchors } from './anchors';
 import { isAvoidedPlace } from './interview-policy';
 import { buildModelSchedule } from './model-schedule';
+import { reserveTransfers } from './schedule-spacing';
 
 const clock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 const moodLabels = { slow: '放空慢游', culture: '人文街巷与展馆', food: '当地味道', nature: '自然山水' };
@@ -13,7 +14,7 @@ export function preferenceSummary(profile: PlanningProfile): string[] {
     `${profile.destination} · ${profile.days} 天`, ...(profile.mood ? [`以${moodLabels[profile.mood]}为主`] : []),
     companionLabels[profile.companions], profile.lateStart ? '每天 10 点左右开始，留出早晨' : '每天 9 点左右开始',
     profile.transport === 'drive' ? '按自驾衔接地点' : profile.transport === 'mixed' ? '步行和其他交通灵活搭配' : '按公共交通衔接地点',
-    ...(profile.anchors?.length ? [`保留你确认的 ${profile.anchors.length} 项固定安排`] : []),
+    ...(profile.anchors?.length ? [`保留 ${profile.anchors.length} 项固定安排`] : []),
     ...(profile.avoidPlaces?.length ? [`推荐地点避开：${profile.avoidPlaces.join('、')}`] : []),
   ];
 }
@@ -21,7 +22,7 @@ export function preferenceSummary(profile: PlanningProfile): string[] {
 const diningPlace = (place: PlanningCandidate) => /餐饮|餐厅|餐馆|中餐|西餐|小吃|咖啡|美食街/.test(`${place.category} ${place.title}`);
 
 export function buildDraft(profile: PlanningProfile, candidates: PlanningCandidate[], selection: ModelSelection | null, routes: RouteFact[] = []): PlanDraft {
-  if (selection?.days.some(day => day.items !== undefined)) return buildModelSchedule(profile, candidates, selection);
+  if (selection?.days.some(day => day.items !== undefined)) return buildModelSchedule(profile, candidates, selection, routes);
   const days = profile.days!;
   const lookup = new Map(candidates.map(item => [item.id, item]));
   const items: PlanItem[] = [];
@@ -76,7 +77,8 @@ export function buildDraft(profile: PlanningProfile, candidates: PlanningCandida
     if (cursor < 1110) add('free', '剩下的时间，交给自己', 45, '可以回住处休息，或再随意走走。');
   }
   if (!allRoutes) notices.push('部分交通时间未核实，当前仅为基础/部分校验草案。');
-  return preserveAnchors({ title: `${profile.destination}，${profile.mood === 'food' ? '慢慢尝' : profile.mood === 'culture' ? '慢慢认识' : profile.mood === 'nature' ? '走进山水' : '慢慢来'}`, destination: profile.destination, days, timeZone: 'Asia/Shanghai', quality: selection ? 'partial' : 'basic', rationale: selection ? selection.rationale : '暂时没能完成个性化规划，先为你保留一份不赶路的基础节奏。', preferenceSummary: preferenceSummary(profile), notices: [...new Set(notices)], items, sources: selection ? ['腾讯位置服务', 'CPA 规划助手', '本地时间校验'] : ['本地基础节奏'] }, profile);
+  const draft = preserveAnchors({ title: `${profile.destination}，${profile.mood === 'food' ? '慢慢尝' : profile.mood === 'culture' ? '慢慢认识' : profile.mood === 'nature' ? '走进山水' : '慢慢来'}`, destination: profile.destination, days, timeZone: 'Asia/Shanghai', quality: selection ? 'partial' : 'basic', rationale: selection ? selection.rationale : '暂时没能完成个性化规划，先为你保留一份不赶路的基础节奏。', preferenceSummary: preferenceSummary(profile), notices: [...new Set(notices)], items, sources: selection ? ['腾讯位置服务', 'CPA 规划助手', '本地时间校验'] : ['本地基础节奏'] }, profile);
+  return reserveTransfers(draft, profile, routes, candidates);
 }
 
 export function assertDraft(draft: PlanDraft): void {

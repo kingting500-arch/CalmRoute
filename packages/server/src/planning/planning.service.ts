@@ -190,7 +190,7 @@ export class PlanningService {
       const start = parseIsoDate(startDate, '出发日期');
       const end = new Date(start.getTime() + (draft.days - 1) * 86400_000);
       const notices = profile.startDate === startDate ? draft.notices : [...draft.notices.filter(text => !text.includes('日期未定') && !text.includes('天气') && !/^\d{4}-\d{2}-\d{2}：/.test(text)), '日期已确定，营业与天气仍需在出发前确认；可主动刷新建议。'];
-      const trip = await tx.trip.create({ data: { userId, origin: 'plan', title: draft.title, destination: draft.destination, startDate: start, endDate: end, timeZone: draft.timeZone, status: 'active', metadata: json({ pace: 'relaxed', travelerProfile: profile.companions, preferredTransport: profile.transport, planningSource: 'planner-v2', planningQuality: draft.quality, planningNotices: notices, planningSources: draft.sources }), nodes: { create: materializeDraft(draft, startDate) } } });
+      const trip = await tx.trip.create({ data: { userId, origin: 'plan', title: draft.title, destination: draft.destination, startDate: start, endDate: end, timeZone: draft.timeZone, status: 'active', metadata: json({ pace: 'relaxed', travelerProfile: profile.companions, preferredTransport: profile.transport, lateStart: profile.lateStart, planningSource: 'planner-v2', planningQuality: draft.quality, planningNotices: notices, planningSources: draft.sources }), nodes: { create: materializeDraft(draft, startDate, profile.anchors) } } });
       await tx.planningSession.update({ where: { id }, data: { adoptedTripId: trip.id, profile: json({ ...profile, startDate }) } });
       return trip.id;
     });

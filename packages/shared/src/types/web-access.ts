@@ -16,8 +16,11 @@ export interface GuestAuthResponse {
 }
 
 export type SharedTripNode = Pick<TripNode,
-  'id' | 'tripId' | 'type' | 'title' | 'location' | 'startTime' | 'endTime' | 'sortOrder'
->;
+  'id' | 'tripId' | 'type' | 'title' | 'location' | 'startTime' | 'endTime' | 'sortOrder' | 'latitude' | 'longitude'
+> & {
+  /** Public place provenance only. Accommodation has no coordinates or place identifiers. */
+  metadata?: Partial<Record<'source' | 'placeId' | 'checkedAt', string>>;
+};
 
 export interface ShareView extends TripDerived {
   trip: Pick<Trip, 'id' | 'title' | 'destination' | 'startDate' | 'endDate' | 'coverImage' | 'status'> & {

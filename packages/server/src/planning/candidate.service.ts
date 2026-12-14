@@ -45,7 +45,8 @@ export class CandidateService {
     const themed = profile.mood === 'culture' ? ['博物馆', '历史街区'] : profile.mood === 'nature' ? ['公园', '风景名胜'] : profile.mood === 'food' ? ['美食街', '特色餐厅', '历史街区'] : ['公园', '历史街区'];
     // Fetch factual nightlife candidates when mentioned. Choosing their time
     // and order belongs to the model, not a local time-of-day rule.
-    const keywords = [...new Set([...nightlifeKeywords, ...requested, ...themed])];
+    // Even a slow walk or museum day can use a real meal stop along the way.
+    const keywords = [...new Set([...nightlifeKeywords, ...requested, ...themed, '特色餐厅'])];
     const search = async (keyword: string) => {
       const cacheKey = this.cache.key('tencent_map', 'planning_candidates_v2', { city: profile.destination, keyword });
       const cached = await this.cache.get<PlanningCandidate[]>(cacheKey).catch(() => null);

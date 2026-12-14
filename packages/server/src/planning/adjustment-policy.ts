@@ -11,7 +11,9 @@ export function matchAdjustment(text: string, startDate: Date, endDate: Date, se
   const value = text.trim().replace(/[，。！？,!.\s]/g, '');
   if (/^(?:晚點出門|晚一小時出發|startlater|leaveanhourlater)$/i.test(value)) return { action: 'later', selectedDate };
   if (/^(?:下午輕鬆點|下午轻松点|easierafternoon)$/i.test(value)) return { action: 'rest_afternoon', selectedDate };
-  const match = value.match(/^(?:第([一二三123])天)?(下午不逛景点了?|下午休息|晚一小时出发|晚点出门|轻松一点|慢一点)$/);
+  // A trailing instruction to keep an existing booking is compatible with
+  // rest. Do not swallow requests to change the booking or other extra edits.
+  const match = value.match(/^(?:第([一二三123])天)?(下午(?:不逛景点了?|休息|轻松点|留白(?:喝茶)?|喝茶)|晚一小时出发|晚点出门|轻松一点|轻松点|少安排点|慢一点|少走路)(?:(?:[01]?\d|2[0-3])[:：][0-5]\d(?:的)?(?:高铁|火车|航班)(?:别动|不要动|不变|照旧))?$/);
   if (!match) return;
   const index = match[1] ? ({ 一: 1, 二: 2, 三: 3 }[match[1]] || Number(match[1])) - 1 : null;
   const date = index === null ? selectedDate : new Date(startDate.getTime() + index * 86400_000).toISOString().slice(0, 10);

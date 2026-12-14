@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ShareService } from '../src/share/share.service';
 
 describe('public share projection', () => {
-  it('omits owner ids, share tokens, notes, metadata secrets, and precise coordinates', async () => {
+  it('keeps attraction coordinates but omits owner ids, share tokens, notes and metadata secrets', async () => {
     const trip = {
       id: 'trip-1', title: '周末', destination: '上海',
       startDate: new Date('2026-08-13T00:00:00.000Z'), endDate: new Date('2026-08-14T00:00:00.000Z'),
@@ -31,8 +31,7 @@ describe('public share projection', () => {
     expect(result.trip.metadata).not.toHaveProperty('origin');
     expect(result.trip.nodes[0]).not.toHaveProperty('notes');
     expect(result.trip.nodes[0]).not.toHaveProperty('metadata');
-    expect(result.trip.nodes[0]).not.toHaveProperty('latitude');
-    expect(result.trip.nodes[0]).not.toHaveProperty('longitude');
+    expect(result.trip.nodes[0]).toMatchObject({ latitude: 31.123456, longitude: 121.123456 });
   });
 
   it('returns the same 404 projection for expired links', async () => {

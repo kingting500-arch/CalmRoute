@@ -8,6 +8,7 @@ export type TripOrigin = 'demo' | 'import' | 'plan' | 'custom' | 'share_fork';
 
 export interface TripMetadata {
   pace?: TravelPace;
+  lateStart?: boolean;
   travelerProfile?: TravelerProfile;
   preferredTransport?: PreferredTransport;
   origin?: string;

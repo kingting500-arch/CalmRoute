@@ -108,7 +108,9 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
       });
     }
 
-    if (!node.location.trim()) {
+    const flexibleMeal = node.type === NodeType.DINING && (!isLocked(node) || node.metadata.flexibleMeal === true);
+    if (!node.location.trim() && !(Number.isFinite(node.latitude) && Number.isFinite(node.longitude))
+      && node.type !== NodeType.FREE_TIME && !flexibleMeal && isStop(node)) {
       pushRecommendation(recommendations, {
         kind: 'complete_location',
         priority: 'optional',
@@ -218,7 +220,7 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
     });
   });
 
-  const { score, pitfalls } = evaluateSchedule(snapshot);
+  const { score, bars, pitfalls } = evaluateSchedule(snapshot);
   const comfortScore = nodes.length ? score : null;
   for (const pitfall of pitfalls) {
     if (pitfall.category === 'attraction_closed'
@@ -247,7 +249,7 @@ export function buildCoreInsight(snapshot: TripSnapshot, context: InsightBuildCo
     generatedAt: context.generatedAt,
     status: 'complete',
     readiness: { score: completionPercent, missingKeys: pending.map(item => item.key) },
-    comfort: { score: comfortScore, confidence: nodes.length > 0 ? 'high' : 'low' },
+    comfort: { score: comfortScore, bars, confidence: nodes.length > 0 ? 'high' : 'low' },
     analysis: { risks, comfortScore },
     pitfalls,
     overview,
@@ -333,7 +335,7 @@ export function mergeInsightEnrichments(
   enrichments: InsightEnrichments,
 ): TripInsight {
   const coveredPairs = new Set((enrichments.routes ?? []).map(route => `${route.fromNodeId}:${route.toNodeId}`));
-  const { score, pitfalls } = evaluateSchedule(snapshot, enrichments);
+  const { score, bars, pitfalls } = evaluateSchedule(snapshot, enrichments);
   const comfortScore = snapshot.nodes.length ? score : null;
   const risks = core.analysis.risks.filter(risk =>
     risk.type !== 'insufficient_commute' || !coveredPairs.has(risk.nodeIds.join(':')),
@@ -343,9 +345,11 @@ export function mergeInsightEnrichments(
       risks.push({ level: 'warning', type: item.category, message: item.message, nodeIds: item.nodeIds });
     }
   }
-  const recommendations = core.recommendations.filter(item =>
-    item.kind !== 'add_commute' || !coveredPairs.has(`${item.affectedNodeIds[0]}:${item.affectedNodeIds[1]}`),
-  );
+  const located = new Set(enrichments.places?.map(place => place.nodeId));
+  const recommendations = core.recommendations.filter(item => {
+    if (item.kind === 'complete_location') return !located.has(item.affectedNodeIds[0]);
+    return item.kind !== 'add_commute' || !coveredPairs.has(`${item.affectedNodeIds[0]}:${item.affectedNodeIds[1]}`);
+  });
   (enrichments.routes ?? []).forEach(fact => {
     const recommendation = routeRecommendation(snapshot, fact);
     if (recommendation) recommendations.push(recommendation);
@@ -384,7 +388,7 @@ export function mergeInsightEnrichments(
     generatedAt: enrichments.refreshedAt ?? core.generatedAt,
     status: degraded ? 'partial' : 'complete',
     pitfalls,
-    comfort: { ...core.comfort, score: comfortScore },
+    comfort: { ...core.comfort, score: comfortScore, bars },
     analysis: { risks, comfortScore },
     overview: { ...core.overview, riskCount: risks.length, unresolvedCount: core.overview.pendingCount + risks.length },
     recommendations,

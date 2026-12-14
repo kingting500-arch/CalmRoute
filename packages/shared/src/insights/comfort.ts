@@ -1,7 +1,7 @@
 import { NodeType } from '../enums/nodeType';
 import { RFC3339_PATTERN, TripSnapshot } from '../types/insight';
 import type { TripNode } from '../types/node';
-import { CalmProof, CalmProofSchema, PitfallItem, ScheduleFacts, ScheduleVerification } from '../types/optimization';
+import { CalmProof, CalmProofSchema, COMFORT_WEIGHTS, ComfortBars, PitfallCategory, PitfallItem, ScheduleFacts, ScheduleVerification } from '../types/optimization';
 import {
   compareTripNodes, dayKey, distanceKm, durationMs, getDaySpan, groupDays, isBuffer, isCommute, isLocked,
   isRest, isStop, MINUTE_MS, minuteOfDay, parseClock, routeBetween,
@@ -83,20 +83,59 @@ export function transferBuffer(node: TripNode, side: 'before' | 'after'): number
   return isLocked(node) && node.type === NodeType.TRANSPORT ? 30 : 0;
 }
 
+/** Score the rounded percentages shown to the traveler. An inapplicable check cannot cost points. */
+export function weightedComfortScore(bars: ComfortBars): number {
+  if (bars.every(value => value === null)) return 0;
+  return Math.round(bars.reduce<number>((sum, value, i) => sum + (value ?? 100) * COMFORT_WEIGHTS[i], 0) / 100);
+}
+
+function comfortBars(snapshot: TripSnapshot, days: Map<string, TripNode[]>, pitfalls: PitfallItem[]): ComfortBars {
+  const feasible: boolean[] = [], transit: boolean[] = [], pace: boolean[] = [];
+  const rest: boolean[] = [], meals: boolean[] = [], conditions: boolean[] = [];
+  for (const [date, day] of days) {
+    const problems = pitfalls.filter(p => p.date === date);
+    const passes = (id: string, ...categories: PitfallCategory[]) =>
+      !problems.some(p => categories.includes(p.category) && p.nodeIds.includes(id));
+    for (const { id } of day) {
+      feasible.push(passes(id, 'time_overlap', 'attraction_closed', 'missed_deadline', 'invalid_schedule', 'locked_node', 'outside_trip_dates'));
+    }
+    for (const { id } of day.filter(isStop).slice(1)) {
+      transit.push(passes(id, 'insufficient_commute', 'missed_deadline', 'backtracking'));
+    }
+    const { active, hours, limit, scenic, scenicLimit, longest, first, last, early, late } = dayLoad(snapshot, day);
+    pace.push(hours <= limit, scenic <= scenicLimit);
+    rest.push(longest <= 240, !problems.some(p => p.category === 'missing_buffer'));
+    conditions.push(first >= early, last <= late, !problems.some(p => p.category === 'weather_exposure'));
+    for (const [start, end] of [[690, 810], [1050, 1170]]) {
+      if (!active.length || first > start || last < end) continue;
+      let cursor = start;
+      const available = active.some(node => {
+        const a = minuteOfDay(node.startTime, snapshot.timeZone);
+        const b = minuteOfDay(node.endTime, snapshot.timeZone);
+        if (a >= end || b <= start) return false;
+        if (node.type === NodeType.DINING || a - cursor >= 30) return true;
+        cursor = Math.max(cursor, b);
+        return false;
+      });
+      meals.push(available || end - cursor >= 30);
+    }
+  }
+  const percent = (checks: boolean[]) => checks.length ? Math.round(checks.filter(Boolean).length * 100 / checks.length) : null;
+  return [percent(feasible), percent(transit), percent(pace), percent(rest), percent(meals), percent(conditions)];
+}
+
 export function evaluateSchedule(snapshot: TripSnapshot, facts: ScheduleFacts = {}) {
   const pitfalls: PitfallItem[] = [];
-  const penalties = new Map<string, number>();
-  function add(date: string, category: PitfallItem['category'], nodes: TripNode[], cost: number,
+  function add(date: string, category: PitfallItem['category'], nodes: TripNode[],
     message: string, severity: PitfallItem['severity'] = 'warning', source: PitfallItem['source'] = 'rules') {
     pitfalls.push({ date, category, nodeIds: nodes.map(node => node.id), message, severity, source });
-    penalties.set(date, (penalties.get(date) ?? 0) + cost);
   }
 
   const ids = new Set<string>();
   const nodes = snapshot.nodes.filter(node => {
     if (!node.id || ids.has(node.id) || node.tripId !== snapshot.tripId || !RFC3339_PATTERN.test(node.startTime)
       || !RFC3339_PATTERN.test(node.endTime) || !(durationMs(node) > 0)) {
-      add(snapshot.startDate, 'invalid_schedule', [node], 100, '节点重复、归属错误或时段无效。', 'blocking');
+      add(snapshot.startDate, 'invalid_schedule', [node], '节点重复、归属错误或时段无效。', 'blocking');
       return false;
     }
     ids.add(node.id);
@@ -108,18 +147,18 @@ export function evaluateSchedule(snapshot: TripSnapshot, facts: ScheduleFacts = 
   for (const node of nodes) {
     const date = dayKey(node.startTime, zone);
     if (date < snapshot.startDate || date > snapshot.endDate) {
-      add(date, 'outside_trip_dates', [node], 50, '安排超出行程日期。', 'blocking');
+      add(date, 'outside_trip_dates', [node], '安排超出行程日期。', 'blocking');
     }
     if (furthest && Date.parse(furthest.endTime) > Date.parse(node.startTime)) {
-      add(date, 'time_overlap', [furthest, node], 40, '两个安排时间重叠。', 'blocking');
+      add(date, 'time_overlap', [furthest, node], '两个安排时间重叠。', 'blocking');
     }
     if (!furthest || Date.parse(node.endTime) > Date.parse(furthest.endTime)) furthest = node;
     if (isClosed(node, date, zone, facts)) {
-      add(date, 'attraction_closed', [node], 35, '到访时段与已知开放安排冲突。', 'blocking');
+      add(date, 'attraction_closed', [node], '到访时段与已知开放安排冲突。', 'blocking');
     }
     if ((node.metadata.outdoor === true || node.metadata.isOutdoor === true) && !isRest(node)
       && facts.weather?.some(item => item.date === date && item.adverse)) {
-      add(date, 'weather_exposure', [node], 15, '预报有不利天气，户外安排可能受影响。', 'warning', 'weather');
+      add(date, 'weather_exposure', [node], '预报有不利天气，户外安排可能受影响。', 'warning', 'weather');
     }
   }
 
@@ -130,21 +169,20 @@ export function evaluateSchedule(snapshot: TripSnapshot, facts: ScheduleFacts = 
   const days = groupDays(nodes, zone);
   for (const [date, day] of days) {
     const { active, hours, limit, scenic, scenicLimit, longest, first, last, early, late } = dayLoad(snapshot, day);
-    const overload = Math.max(0, hours - limit) * 20 + Math.max(0, scenic - scenicLimit) * 12;
-    if (overload > 0) add(date, 'day_overload', active, Math.min(80, overload), '活动时长或景点数量超出当天节奏。');
-    if (longest > 240) add(date, 'no_break', active, 15, '连续活动超过 4 小时，建议留出休息时间。');
-    if (first < early || last > late) add(date, 'rest_window', active, 10, '出发过早或结束过晚。');
+    if (hours > limit || scenic > scenicLimit) add(date, 'day_overload', active, '活动时长或景点数量超出当天节奏。');
+    if (longest > 240) add(date, 'no_break', active, '连续活动超过 4 小时，建议留出休息时间。');
+    if (first < early || last > late) add(date, 'rest_window', active, '出发过早或结束过晚。');
 
     const stops = day.filter(isStop);
     const index = backtracking(stops, facts);
     backtrackIndex = Math.max(backtrackIndex, index);
-    if (index > 0.25) add(date, 'backtracking', stops, 30 * index, '相邻地点之间存在明显折返。');
+    if (index > 0.25) add(date, 'backtracking', stops, '相邻地点之间存在明显折返。');
   }
 
   let from: TripNode | undefined;
   let restMinutes = 0;
   let explicitMinutes = 0;
-  for (const to of nodes) {
+  for (const [index, to] of nodes.entries()) {
     if (!isStop(to)) {
       if (isCommute(to)) explicitMinutes += durationMs(to) / MINUTE_MS;
       else if (!isBuffer(to)) restMinutes += durationMs(to) / MINUTE_MS;
@@ -160,30 +198,30 @@ export function evaluateSchedule(snapshot: TripSnapshot, facts: ScheduleFacts = 
       if (route.verified) covered++;
       commuteMinutes += travel;
       const available = (Date.parse(to.startTime) - Date.parse(from.endTime)) / MINUTE_MS - restMinutes;
+      // Match the unlocated adjacent-stop check in the core recommendations
+      // without pretending an unmeasured journey is a verified travel fact.
+      const required = route.minutes == null && nodes[index - 1] === from
+        && from.type !== NodeType.TRANSPORT && to.type !== NodeType.TRANSPORT ? 30 : travel;
       const buffer = transferBuffer(from, 'after') + transferBuffer(to, 'before');
       const pair = [from, to];
       if (available < travel && departure) {
-        add(date, 'missed_deadline', pair, 50, '预计到达时间晚于固定班次。', 'blocking', route.verified ? 'map' : 'rules');
-      } else if (available >= 0 && available < travel) {
-        add(date, 'insufficient_commute', pair, 20, '两项之间的通勤时间不足。',
+        add(date, 'missed_deadline', pair, '预计到达时间晚于固定班次。', 'blocking', route.verified ? 'map' : 'rules');
+      } else if (available >= 0 && available < required) {
+        add(date, 'insufficient_commute', pair, '两项之间的通勤时间不足。',
           route.verified ? 'blocking' : 'warning', route.verified ? 'map' : 'rules');
       } else if (buffer > 0 && available >= travel && available - travel < buffer) {
-        add(date, 'missing_buffer', pair, 20, '扣除路程后，换乘缓冲时间不足。', 'blocking');
+        add(date, 'missing_buffer', pair, '扣除路程后，换乘缓冲时间不足。', 'blocking');
       }
     }
     from = to;
     explicitMinutes = restMinutes = 0;
   }
-  // Only the worst two days contribute. Empty local days have no penalties.
-  const scores = [...penalties.values()].map(cost => Math.max(0, 100 - cost)).sort((a, b) => a - b);
-  const worst = scores[0] ?? 100;
-  const score = snapshot.nodes.length === 0 ? 0 : Math.round(getDaySpan(snapshot.startDate, snapshot.endDate) === 1
-    ? worst : worst * 0.7 + (scores[1] ?? 100) * 0.3);
-  return { score, pitfalls, commuteMinutes: Math.round(commuteMinutes), backtrackIndex,
+  const bars = comfortBars(snapshot, days, pitfalls);
+  return { score: weightedComfortScore(bars), bars, pitfalls, commuteMinutes: Math.round(commuteMinutes), backtrackIndex,
     routingCoverageRatio: edges ? covered / edges : 0 };
 }
 
-/** Single day score, or 70% worst + 30% second worst. An entirely empty plan scores 0. */
+/** An entirely empty plan scores 0. */
 export function computeComfortScoreV2(snapshot: TripSnapshot, facts: ScheduleFacts = {}): number {
   return evaluateSchedule(snapshot, facts).score;
 }

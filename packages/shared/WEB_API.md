@@ -23,19 +23,22 @@ const response = await fetch('/api/auth/guest', {
 | --- | --- |
 | `GET /api/demos?locale=en` | 公开返回 `DemoSummary[]`，使用其中的 slug 复制示例。 |
 | `POST /api/trips/from-demo/:slug` | 请求体可传 `locale`。返回 `DemoCloneResponse`，包含原行程和已核验的优化预览。示例通勤时间来自固定样例，无需再次请求优化。 |
-| `POST /api/import/extract` | 传 `ImportExtractRequest`，正文最多 6000 字符。可用 `destination` 指定查址城市，省略时从正文开头推断。返回 `ImportDraft`，提取结果有原文引用。提示用户核对时间估算和低置信度坐标。 |
+| `POST /api/import/extract` | 传 `ImportExtractRequest`，正文最多 6000 字符。可用 `destination` 指定查址城市，省略时从正文开头推断。返回 `ImportDraft`，可用 `suggestedStartDate` 预填出发日期。相对日期按上海时区计算，省略年份取上海当年。`timeEstimated` 只标记估算的开始时间。 |
 | `POST /api/import/commit` | 传 `ImportCommitRequest`，含草稿 ID、起始日期和确认后的行。天数从 1 开始，时段使用北京时间，`isLocked` 标记固定事项。允许重叠。草稿 24 小时有效，成功提交后消费。 |
-| `GET /api/shares/:token` | 公开返回 `ShareView`，含可分享的数据及最近的有效优化指标。 |
-| `POST /api/shares/:token/fork` | 返回 `ShareForkResponse`。复制品有独立节点 ID，排除私人备注、粘贴原文、精确坐标和原分享令牌。 |
+| `GET /api/shares/:token` | 公开返回 `ShareView`，含可分享的数据及最近的有效优化指标。景点、用餐、交通和自由活动可含坐标及 `metadata` 中的 `source`、`placeId`、`checkedAt`。所有节点隐藏备注，住宿隐藏坐标及定位元数据。 |
+| `POST /api/shares/:token/fork` | 返回 `ShareForkResponse`。复制品有独立节点 ID，沿用公开地点范围，排除私人备注、粘贴原文和原分享令牌。 |
 | `GET /api/status` | 公开返回 `GatewayStatus`。最近一小时无调用时成功率与平均延迟为 null，成功率为 0 到 1 的小数。 |
 
 ## 优化、应用与撤销
 
 1. 向 `POST /api/trips/:id/optimize` 发送 `OptimizeRequest`。可传 `pace`（`relaxed`、`balanced`、`compact`）及最多 120 字的 `preference`。偏好供模型精修参考，示例和仅求解器模式不调用模型。同一请求的重试复用 `idempotencyKey`。默认等待预览完成，保留旧版的 `ops`、`candidate` 等字段。设置 `stream: true` 立即返回记录，使用 `id` 作为下文的 `optId`。
 2. 用 `EventSource` 订阅 `GET /api/trips/:id/optimize/:optId/stream`。从 `onmessage` 的 `data` 解析 `OptStreamEvent`。阶段依次为 `reading → routing → solving → ai_refining → verifying → done`，跳过 AI 会标记 `skipped`。事件有编号，支持 Last-Event-ID 续传。收到 `done` 或 `error` 后调用 `close()`，避免浏览器自动重连。
-3. `GET /api/trips/:id/optimize/:optId` 返回 `TripOptimization`。比较 `beforeSnapshot` 和 `afterSnapshot`，展示 `proof`、`verifiedReasons` 和 `appliedOps`。`pending` 表示尚未应用，结果未生成时 `proof` 为 null。没有改进或操作列表为空时不显示应用按钮。
-4. 向同一路径的 `/apply` 发送 POST，请求体为 `ApplyOptimizationRequest`。省略 `selectedOpIndices` 表示全部应用，勾选时传非空、从零起算的下标数组。服务端按原顺序复核。响应 `OptimizationChangeResponse` 包含实际接受的操作、核验结果和新版本号。
-5. 向 `/undo` 发送 POST，建议将上一步返回的 `revision` 作为 `expectedRevision`。只允许撤销最近一次未被后续编辑覆盖的应用。应用或撤销后刷新行程。遇到 409 时重新读取行程和预览，保留新编辑。
+3. `GET /api/trips/:id/optimize/:optId` 返回 `TripOptimization`。用 `changes` 展示每站的最终变更，勾选值为 `changes[].id`。`appliedOps` 保留可重放的操作。`pending` 表示尚未应用，结果未生成时 `proof` 为 null。没有改进或操作列表为空时不显示应用按钮。
+4. 向同一路径的 `/preview` 发送 POST，传 `{ changeIds, locale }`。允许空数组。只读复用方案生成时的路程和天气，返回 `{ proof, valid, blockers }`。勾选无效时展示具体原因并禁用应用。旧的非示例方案若缺少核验数据需重新优化。
+5. 向 `/apply` 发送 POST，传 `{ expectedRevision, changeIds, locale }`。兼容旧版非空、从零起算的 `selectedOpIndices`，两种勾选方式只能传一个，全部省略表示全选。服务端刷新路况后再核验，核验失败返回 409 和本地化的 `message`、`blockers`。成功响应 `OptimizationChangeResponse` 包含实际接受的操作、核验结果和新版本号。
+6. 向 `/undo` 发送 POST，建议将上一步返回的 `revision` 作为 `expectedRevision`。只允许撤销最近一次未被后续编辑覆盖的应用。应用或撤销后刷新行程。
+
+`TripInsight.comfort.bars` 和 `evaluateSchedule(...).bars` 依次为可行性、通勤、节奏、休息、饭点和出行条件。共享包导出 `COMFORT_WEIGHTS` 与 `weightedComfortScore`，对取整后的六项按 30%、20%、20%、10%、10%、10% 加权后四舍五入。不适用的单项显示为空且不扣分，空行程不显示总分。
 
 生产反向代理需传递原始 Host、HTTPS 协议和客户端地址。当前生产入口按一层代理解析 IP。上线前检查分享路径的访问日志脱敏是否同时覆盖 `/api/share/` 和 `/api/shares/`。
 

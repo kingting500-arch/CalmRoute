@@ -169,8 +169,46 @@ function move(snapshot: TripSnapshot, op: Extract<OptimizeOp, { type: 'move' }>,
   return reorderNodes(snapshot, ids, facts);
 }
 
+// A checkbox selects a final window, not an intermediate solver step. Keep
+// unchecked nodes untouched, including when the subset creates an overlap.
+// The verifier needs that exact overlap to report both affected stops.
+function applyTargets(snapshot: TripSnapshot, ops: readonly OptimizeOp[]): TripSnapshot {
+  const nodes = new Map(snapshot.nodes.map(node => [node.id, node]));
+  const backupNodes = [...(snapshot.backupNodes ?? [])];
+  const seen = new Set<string>();
+  for (const raw of ops) {
+    const op = OptimizeOpSchema.parse(raw);
+    if (!op.final || op.type === 'move' || op.type === 'set_pace') throw new ScheduleConflictError('invalid_target', []);
+    const id = op.type === 'insert' ? op.node.id : op.nodeId;
+    if (seen.has(id)) throw new ScheduleConflictError('invalid_target', [id]);
+    seen.add(id);
+    const original = nodes.get(id);
+    if (op.type === 'insert') {
+      if (original || op.node.tripId !== snapshot.tripId || backupNodes.some(n => n.id === id)) {
+        throw new ScheduleConflictError('invalid_target', [id]);
+      }
+      nodes.set(id, op.node);
+      continue;
+    }
+    if (!original) throw new ScheduleConflictError('invalid_target', [id]);
+    assertMutable(original);
+    if (op.type === 'to_backup') {
+      nodes.delete(id);
+      backupNodes.push(original);
+      continue;
+    }
+    const next = op.type === 'replace' ? op.node : { ...original, startTime: op.startTime, endTime: op.endTime,
+      sortOrder: op.sortOrder ?? original.sortOrder };
+    if (next.id !== id || next.tripId !== snapshot.tripId) throw new ScheduleConflictError('invalid_target', [id]);
+    checkDay(original, Date.parse(next.startTime), snapshot.timeZone);
+    nodes.set(id, next);
+  }
+  return { ...snapshot, nodes: [...nodes.values()].sort(compareTripNodes), ...(backupNodes.length ? { backupNodes } : {}) };
+}
+
 /** Apply ops in order without mutating the input. Conflicts discard the entire tentative result. */
 export function applyOptimizeOps(snapshot: TripSnapshot, ops: readonly OptimizeOp[], facts: ScheduleFacts = {}): TripSnapshot {
+  if (ops.some(op => op.final)) return applyTargets(snapshot, ops);
   let result = { ...snapshot, nodes: [...snapshot.nodes].sort(compareTripNodes) };
   const zone = snapshot.timeZone;
   for (const raw of ops) {

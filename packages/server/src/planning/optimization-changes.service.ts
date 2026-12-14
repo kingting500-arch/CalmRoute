@@ -2,17 +2,28 @@ import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, TripChange } from '@prisma/client';
 import {
-  ApplyOptimizationRequest, OptimizationChangeResponse, OptimizeOp, ScheduleConflictError,
-  TripNode, TripOptimization, TripSnapshot,
+  applyOptimizeOps, ApplyOptimizationRequest, OptimizationChangeResponse, OptimizationPreview,
+  PreviewOptimizationRequest, ScheduleConflictError, ScheduleFacts, TripNode, TripOptimization, TripSnapshot,
 } from '@huaixu/shared';
 import { AnalysisService } from '../analysis/analysis.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { OptimizerService } from './optimizer.service';
+import { meaningful, OptimizerService } from './optimizer.service';
+import { optimizationDiff } from './optimization-diff';
+import { describeConflicts } from './optimization-conflicts';
 import { OptimizationStore, optimizationView } from './optimization.store';
 import { json } from './planning.service';
 import { summary } from './optimizer-model';
 
-function selection(ops: OptimizeOp[], indices?: number[]) {
+function selection(record: TripOptimization, { changeIds, selectedOpIndices: indices }: ApplyOptimizationRequest) {
+  const ops = record.appliedOps;
+  if (changeIds !== undefined) {
+    if (indices !== undefined) throw new BadRequestException('请只使用一种勾选方式');
+    const selected = new Set(changeIds);
+    const diff = optimizationDiff(record.beforeSnapshot, record.afterSnapshot!, record.locale);
+    const subset = diff.ops.filter((_, index) => selected.has(diff.changes[index].id));
+    if (selected.size !== changeIds.length || subset.length !== selected.size) throw new BadRequestException('无效或重复的变更');
+    return subset;
+  }
   if (indices === undefined) return ops;
   const selected = new Set(indices);
   if (!selected.size || selected.size !== indices.length
@@ -89,31 +100,50 @@ export class OptimizationChanges {
   constructor(private readonly db: PrismaService, private readonly analysis: AnalysisService,
     private readonly optimizer: OptimizerService, private readonly store: OptimizationStore) {}
 
-  private async recheck(record: TripOptimization, userId: string, request: ApplyOptimizationRequest) {
-    if (!record.proof || record.status !== 'pending' || record.expectedRevision !== request.expectedRevision) {
+  private async recheck(record: TripOptimization, userId: string, request: ApplyOptimizationRequest, preview?: { facts?: ScheduleFacts }) {
+    if (!record.proof || !record.afterSnapshot || record.status !== 'pending' || record.expectedRevision !== request.expectedRevision) {
       throw new ConflictException('优化方案未就绪、已使用或版本已过期');
     }
-    const ops = selection(record.appliedOps, request.selectedOpIndices);
-    if (!ops.length || record.engineSource === 'no_significant_change') throw new ConflictException('没有可应用的优化');
+    const ops = selection(record, request);
     const trip = await this.analysis.loadOwnedTrip(record.tripId, userId);
     if (trip.revision !== request.expectedRevision) throw new ConflictException('行程已变化，请重新优化');
-    // Refresh external facts before opening the write transaction. Replay the
-    // original order even if checkboxes were selected in a different order.
-    const context = await this.optimizer.prepare(trip, record.pace);
+    if (preview && !preview.facts && trip.origin !== 'demo') throw new ConflictException('旧方案缺少核验数据，请重新优化');
+    // Preview reuses the exact proposal matrix. Only apply refreshes external
+    // facts, and does so before acquiring the revision-fenced write transaction.
+    const context = await this.optimizer.prepare(trip, record.pace, preview?.facts);
     const source = record.engineSource === 'llm_verified' ? 'llm_verified' : 'solver';
+    const locale = request.locale ?? record.locale;
+    const ids = ops.flatMap(op => 'nodeId' in op ? [op.nodeId] : []);
+    let candidate: TripSnapshot;
     try {
-      const result = this.optimizer.verifyOps(context, ops, source);
-      if (result && (result.proof.scoreDelta > 0 || result.proof.commuteMinutesSaved > 0
-        || result.proof.blockedCountBefore > 0)) return { ...result, comfortScore: trip.comfortScore };
+      candidate = applyOptimizeOps(context.before, ops, context.facts);
     } catch (error) {
       if (!(error instanceof ScheduleConflictError)) throw error;
+      const blockers = describeConflicts(context.before, [error], locale, ids);
+      throw new ConflictException({ message: blockers[0], blockers, valid: false });
     }
-    throw new ConflictException('所选操作未通过行程核验，请重新选择');
+    const result = this.optimizer.inspect(context, candidate, source);
+    const { proof, hardViolations, issues } = result;
+    const valid = result.valid && ops.length > 0 && meaningful(proof) && record.engineSource !== 'no_significant_change';
+    const conflicts = hardViolations.map(({ category: code, nodeIds, date }) => ({ code, nodeIds, date }))
+      .sort((a, b) => Number(b.code === 'attraction_closed') - Number(a.code === 'attraction_closed'));
+    const blockers = valid ? [] : describeConflicts(context.before, conflicts.length ? conflicts
+      : issues.length ? issues : [{ code: 'unchanged', nodeIds: [] }], locale, ids);
+    return { candidate, ops, proof, valid, blockers, comfortScore: trip.comfortScore };
+  }
+
+  async preview(tripId: string, id: string, userId: string, request: PreviewOptimizationRequest): Promise<OptimizationPreview> {
+    const { record, facts } = await this.store.forPreview(tripId, id, userId);
+    const { proof, valid, blockers } = await this.recheck(record, userId, {
+      ...request, expectedRevision: record.expectedRevision,
+    }, { facts });
+    return { proof, valid, blockers };
   }
 
   async apply(tripId: string, id: string, userId: string, request: ApplyOptimizationRequest): Promise<OptimizationChangeResponse> {
     const record = await this.store.get(tripId, id, userId);
-    const { candidate, ops, proof, comfortScore } = await this.recheck(record, userId, request);
+    const { candidate, ops, proof, comfortScore, valid, blockers } = await this.recheck(record, userId, request);
+    if (!valid) throw new ConflictException({ message: blockers[0], valid, blockers, proof });
     const reasons = ops.length === record.appliedOps.length && isDeepStrictEqual(proof, record.proof)
       ? record.verifiedReasons : [summary(proof, record.locale)];
     const sourceRevision = request.expectedRevision;

@@ -20,6 +20,7 @@ export interface ImportRow {
   type: NodeType;
   isLocked: boolean;
   quote: string;
+  /** True only when the start was inferred. A missing end alone does not count. */
   timeEstimated: boolean;
   /** Geocoding confidence. Missing coordinates always count as low confidence. */
   confidence: InsightConfidence;
@@ -32,6 +33,8 @@ export interface ImportDraft {
   source: 'ai' | 'rules';
   locale: SupportedLocale;
   expiresAt: string;
+  /** Optional YYYY-MM-DD date from the paste, resolved in Asia/Shanghai. */
+  suggestedStartDate?: string;
   rows: ImportRow[];
 }
 

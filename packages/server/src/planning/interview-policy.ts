@@ -1,7 +1,7 @@
 import type { PlanningProfile, PlanningQuestion } from '@huaixu/shared';
 import { BadRequestException } from '@nestjs/common';
 import { parseIsoDate } from '../common/date-contract';
-import { parseAnchors } from './anchors';
+import { inferDeparture, parseAnchors } from './anchors';
 
 export const EMPTY_PROFILE: PlanningProfile = {
   destination: '', days: null, startDate: null, datesDecided: false, mood: null,
@@ -104,28 +104,48 @@ export function hasUnresolvedPlaceAvoidance(profile: PlanningProfile): boolean {
   return positive.some(match => (profile.avoidPlaces || []).some(name => match[1].includes(name)));
 }
 
+function lateStartQuote(text: string) {
+  return text.match(/睡到自然醒|晚(?:一?点|一?些)(?:出发|出门)|(?:不(?:想|用|要|愿)?|别)(?:太)?早起(?:赶路)?|(?:不想|不要|别)太早(?:出发|出门)?|\bsleep\s+in\b|\bno\s+early\s+starts?\b/i)?.[0];
+}
+
+function refreshDeparture(profile: PlanningProfile, modelQuote?: string) {
+  if (profile.origins?.constraints?.confirmed) return;
+  const quote = modelQuote || profile.origins?.constraints?.quote;
+  const inferred = inferDeparture(profile) || (quote && /[，,]/.test(quote) && profile.notes.includes(quote) && inferDeparture(profile, quote));
+  if (inferred) {
+    profile.anchors = [inferred.anchor];
+    profile.origins = { ...profile.origins, constraints: { origin: 'inferred', confirmed: false, quote: inferred.quote } };
+    profile.constraintsReviewed = true;
+  } else if (profile.origins?.constraints?.origin === 'inferred') {
+    delete profile.anchors;
+    profile.origins = { ...profile.origins };
+    delete profile.origins.constraints;
+    profile.constraintsReviewed = false;
+  }
+}
+
 /** Only obvious, user-supplied values; relative dates are never silently made concrete. */
 export function initialProfile(prompt = ''): PlanningProfile {
   const found = PLANNING_CITIES.filter(city => prompt.includes(city));
-  const duration = prompt.match(/(?:^|[^\d一二三四五六七八九十两])([一二三两]|\d+)\s*[天日]/)?.[1];
+  const duration = prompt.match(/(?:^|[^\d一二三四五六七八九十两])([一二三两]|\d+)\s*[天日]/)?.[1] ?? prompt.match(/\b([123])\s*days?\b/i)?.[1];
   const parsedDays = duration ? ({ 一: 1, 二: 2, 两: 2, 三: 3 }[duration] || Number(duration)) : null;
   const days = parsedDays && parsedDays >= 1 && parsedDays <= 3 ? parsedDays : null;
   const moodQuote = prompt.match(/美食|小吃|吃吃|好吃|吃饭/) || prompt.match(/博物馆|人文|历史/) || prompt.match(/自然|山水/) || prompt.match(/慢|轻松|不[^，。；\n]*累|不赶路/);
   const companionsQuote = prompt.match(/妈妈|爸爸|父母|孩子|带娃|家人/) || prompt.match(/一个人|独自|自己去/) || prompt.match(/朋友|闺蜜/);
   const transportQuote = prompt.match(/自驾|开车/) || prompt.match(/地铁|公交|公共交通/);
-  const lateQuote = prompt.match(/睡到自然醒|晚(?:点|一点|些)(?:出发|出门)|不用早起|不要早起|不早起/);
-  const startQuote = lateQuote || prompt.match(/早点出发|早起|看日出/);
+  const lateQuote = lateStartQuote(prompt);
+  const earlyQuote = prompt.match(/早点出发|早起|看日出/)?.[0];
   const result: PlanningProfile = {
     ...EMPTY_PROFILE, notes: prompt, destination: found.length === 1 ? found[0] : '', days,
     mood: /美食|小吃|吃吃|好吃|吃饭/.test(prompt) ? 'food' : /博物馆|人文|历史/.test(prompt) ? 'culture' : /自然|山水/.test(prompt) ? 'nature' : /慢|轻松|不[^，。；\n]*累|不赶路/.test(prompt) ? 'slow' : null,
     companions: /妈妈|爸爸|父母|孩子|带娃|家人/.test(prompt) ? 'family' : /一个人|独自|自己去/.test(prompt) ? 'solo' : /朋友|闺蜜/.test(prompt) ? 'friends' : EMPTY_PROFILE.companions,
     transport: /自驾|开车/.test(prompt) ? 'drive' : EMPTY_PROFILE.transport,
-    lateStart: Boolean(lateQuote) || !/早点出发|早起|看日出/.test(prompt),
+    lateStart: Boolean(lateQuote) || !earlyQuote,
     origins: {},
   };
   const quoted: Record<string, string | undefined> = {
     destination: result.destination || undefined, duration: days ? duration : undefined,
-    mood: moodQuote?.[0], companions: companionsQuote?.[0], transport: transportQuote?.[0], lateStart: startQuote?.[0],
+    mood: moodQuote?.[0], companions: companionsQuote?.[0], transport: transportQuote?.[0], lateStart: lateQuote || earlyQuote,
   };
   for (const [field, quote] of Object.entries(quoted)) if (quote) result.origins![field] = { origin: 'inferred', confirmed: false, quote };
   const date = prompt.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
@@ -138,6 +158,7 @@ export function initialProfile(prompt = ''): PlanningProfile {
   }
   result.avoidPlaces = extractAvoidPlaces(prompt, result.destination);
   if (result.avoidPlaces.length) result.origins!.avoidPlaces = { origin: 'inferred', confirmed: false };
+  refreshDeparture(result);
   return result;
 }
 
@@ -194,6 +215,7 @@ export function answerProfile(profile: PlanningProfile, questionId: string, valu
   }
   if (['destination', 'duration', 'dates'].includes(questionId) && p.anchors?.length) p.constraintsReviewed = false;
   p.origins = { ...p.origins, [questionId]: { origin: 'user', confirmed: true } };
+  if (['destination', 'duration', 'dates', 'notes'].includes(questionId)) refreshDeparture(p);
   return p;
 }
 
@@ -216,13 +238,23 @@ export function mergeInterpretation(profile: PlanningProfile, raw: string): Plan
       continue;
     }
     if (profile.origins?.[key]?.confirmed && !explicitlyCorrects(profile.notes, detail.quote)) continue;
+    if (key === 'duration' && profile.anchors?.some(anchor => anchor.dayIndex > Number(detail.value))) continue;
     // A relative date cannot become a concrete calendar date without an explicit answer.
     if (key === 'dates' && (typeof detail.value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(detail.value) || !profile.notes.includes(detail.value))) continue;
-    if (key === 'lateStart' && typeof detail.value !== 'boolean') continue;
+    if (key === 'lateStart' && (typeof detail.value !== 'boolean' || lateStartQuote(profile.notes))) continue;
     try {
       result = answerProfile(result, key, String(detail.value));
       result.origins = { ...result.origins, [key]: { origin: 'inferred', confirmed: false, quote: detail.quote.slice(0, 120) } };
     } catch { /* ambiguous/unsupported values remain unanswered */ }
+  }
+  // A quoted span may join an explicit day and a departure across a comma.
+  // Reconstruct the reservation from the quote, never from unverified model locations or times.
+  const { value, quote } = fields.anchors || {};
+  if (!result.anchors?.length && typeof quote === 'string' && quote && result.notes.includes(quote) && Array.isArray(value) && value.length === 1) {
+    const inferred = inferDeparture(result, quote);
+    if (inferred && value[0]?.kind === 'departure' && value[0].dayIndex === inferred.anchor.dayIndex && value[0].start === inferred.anchor.start) {
+      refreshDeparture(result, quote);
+    }
   }
   return result;
 }

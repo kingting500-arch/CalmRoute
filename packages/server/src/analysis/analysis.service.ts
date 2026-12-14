@@ -11,7 +11,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { jsonObject, serializeNode, tripNodeOrderBy } from '../prisma/mappers';
 
-export const INSIGHT_ENGINE_VERSION = '1.0.0';
+export const INSIGHT_ENGINE_VERSION = '2.0.0';
 
 export type TripWithNodes = Trip & { nodes: TripNode[] };
 

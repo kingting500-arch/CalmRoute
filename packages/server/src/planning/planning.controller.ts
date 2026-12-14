@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Sse, UseGuards, ValidationPipe } from '@nestjs/common';
 import { ArrayNotEmpty, ArrayUnique, IsArray, IsBoolean, IsIn, IsInt, IsString, Matches, MaxLength, Min, ValidateIf } from 'class-validator';
-import { ApplyOptimizationRequest, SUPPORTED_LOCALES, UndoOptimizationRequest } from '@huaixu/shared';
+import { ApplyOptimizationRequest, PreviewOptimizationRequest, SUPPORTED_LOCALES, UndoOptimizationRequest } from '@huaixu/shared';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/user.decorator';
 import { AdoptDto, AnswerDto, CreateSessionDto, GenerateDto, FeedbackDto } from './planning.dto';
@@ -20,8 +20,15 @@ class OptimizeDto implements OptimizeOptions {
   @optional() @IsBoolean() stream?: boolean;
 }
 
+class PreviewDto implements PreviewOptimizationRequest {
+  @IsArray() @ArrayUnique() @IsString({ each: true }) changeIds!: string[];
+  @optional() @IsIn(SUPPORTED_LOCALES) locale?: OptimizeOptions['locale'];
+}
+
 class ApplyDto implements ApplyOptimizationRequest {
   @IsInt() @Min(1) expectedRevision!: number;
+  @optional() @IsIn(SUPPORTED_LOCALES) locale?: OptimizeOptions['locale'];
+  @optional() @IsArray() @ArrayUnique() @IsString({ each: true }) changeIds?: string[];
   @optional() @IsArray() @ArrayNotEmpty() @ArrayUnique() @IsInt({ each: true }) @Min(0, { each: true })
   selectedOpIndices?: number[];
 }
@@ -30,7 +37,7 @@ class UndoDto implements UndoOptimizationRequest {
   @optional() @IsInt() @Min(1) expectedRevision?: number;
 }
 
-const validate = (expectedType: typeof OptimizeDto | typeof ApplyDto | typeof UndoDto) =>
+const validate = (expectedType: typeof OptimizeDto | typeof PreviewDto | typeof ApplyDto | typeof UndoDto) =>
   new ValidationPipe({ expectedType, whitelist: true, forbidNonWhitelisted: true, transform: true });
 
 @Controller('trips')
@@ -59,6 +66,12 @@ export class OptimizationHistoryController {
   stream(@Param('id') id: string, @Param('optId') optId: string, @CurrentUser('userId') user: string,
     @Headers('last-event-id') lastId?: string) {
     return this.store.stream(id, optId, user, lastId);
+  }
+
+  @Post('preview')
+  preview(@Param('id') id: string, @Param('optId') optId: string, @CurrentUser('userId') user: string,
+    @Body(validate(PreviewDto)) dto: PreviewDto) {
+    return this.changes.preview(id, optId, user, dto);
   }
 
   @Post('apply')

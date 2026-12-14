@@ -20,6 +20,7 @@ const proof = {
   routingCoverageRatio: 1, weatherCoverage: 'not_configured', engineSource: 'solver',
 };
 const dates = { createdAt: new Date(), updatedAt: new Date() };
+const place = { source: 'tencent_map', placeId: 'poi-1', checkedAt: '2026-06-01T03:00:00.000Z' };
 const node = {
   ...dates, tripId: 'source', type: 'ATTRACTION', title: '故宫', location: '北京',
   startTime: new Date('2026-06-02T09:00:00+08:00'), endTime: new Date('2026-06-02T11:00:00+08:00'),
@@ -33,10 +34,14 @@ const source = {
   metadata: { rawText: 'PRIVATE paste', pace: 'balanced', firstVisit: { notes: 'PRIVATE' } },
   optimizations: [{ proof: { ...proof, rawText: 'PRIVATE' }, reasons: ['PRIVATE rationale'] }],
   nodes: [
-    { ...node, id: 'stop', sortOrder: 0, metadata: { isLocked: true, closedWeekdays: [1], quote: 'PRIVATE paste' } },
+    { ...node, id: 'stop', sortOrder: 0, metadata: { ...place, isLocked: true, closedWeekdays: [1], quote: 'PRIVATE paste' } },
     { ...node, id: 'leg', sortOrder: 1, title: '前往车站', type: 'TRANSPORT',
       metadata: { kind: 'commute', fromNodeId: 'stop', toNodeId: 'station', notes: 'PRIVATE' } },
-    { ...node, id: 'station', sortOrder: 2, title: '北京站', type: 'TRANSPORT', metadata: { anchorKind: 'departure' } },
+    { ...node, id: 'station', sortOrder: 2, title: '北京站', type: 'TRANSPORT', metadata: { ...place, anchorKind: 'departure' } },
+    { ...node, id: 'restaurant', sortOrder: 3, title: '晚餐', type: 'DINING', metadata: JSON.stringify({ ...place, notes: 'PRIVATE' }) },
+    { ...node, id: 'walk', sortOrder: 4, title: '散步', type: 'FREE_TIME', metadata: { ...place, bookingCode: 'PRIVATE' } },
+    { ...node, id: 'hotel', sortOrder: 5, title: '住宿', type: 'ACCOMMODATION', latitude: 39.987654, longitude: 116.987654,
+      metadata: { ...place, placeId: 'PRIVATE hotel', locked: true } },
   ],
 };
 
@@ -76,8 +81,14 @@ describe('public share and authenticated forks', () => {
     const response = await view().expect(200);
     expect(response.body.proof).toEqual(proof);
     expect(response.body.trip.metadata).toEqual({ pace: 'balanced' });
-    expect(response.body.trip.nodes).toHaveLength(3);
-    expect(response.text).not.toMatch(/PRIVATE|rawText|latitude|longitude|shareToken|userId|notes/);
+    const { nodes } = response.body.trip;
+    expect(nodes).toHaveLength(6);
+    for (const i of [0, 2, 3, 4]) {
+      expect(nodes[i]).toMatchObject({ latitude: node.latitude, longitude: node.longitude });
+      expect(nodes[i].metadata).toEqual(place);
+    }
+    for (const key of ['latitude', 'longitude', 'metadata']) expect(nodes[5]).not.toHaveProperty(key);
+    expect(response.text).not.toMatch(/PRIVATE|rawText|39\.987654|116\.987654|shareToken|userId|notes/);
     expect(db.trip.findUnique.mock.calls[0][0].include.optimizations).toMatchObject({
       where: { status: { in: ['pending', 'applied'] }, proof: { not: Prisma.JsonNull } },
       take: 1, orderBy: { createdAt: 'desc' },
@@ -96,10 +107,19 @@ describe('public share and authenticated forks', () => {
     expect(trip).toMatchObject({ id: 'copy', userId: 'recipient', origin: 'share_fork', revision: 1, shareToken: null });
     const [stop, leg, station] = trip.nodes;
     expect(stop.id).not.toBe('stop');
-    expect(stop.metadata).toEqual({ isLocked: true, closedWeekdays: [1] });
+    expect(stop.metadata).toEqual({ ...place, isLocked: true, closedWeekdays: [1] });
     expect(leg.metadata).toEqual({ kind: 'commute', fromNodeId: stop.id, toNodeId: station.id });
     expect(source.nodes[1].metadata.fromNodeId).toBe('stop');
-    expect(JSON.stringify(db.trip.create.mock.calls[0][0].data)).not.toMatch(/PRIVATE|shareToken|latitude|longitude|notes|rawText/);
+    const data = db.trip.create.mock.calls[0][0].data;
+    for (const i of [0, 2, 3, 4]) {
+      expect(trip.nodes[i]).toMatchObject({ latitude: node.latitude, longitude: node.longitude, metadata: place });
+    }
+    const hotel = data.nodes.create[5];
+    expect(hotel.metadata).toEqual({ locked: true });
+    expect(hotel).not.toHaveProperty('latitude');
+    expect(hotel).not.toHaveProperty('longitude');
+    expect(JSON.stringify(data)).not.toMatch(/PRIVATE|shareToken|39\.987654|116\.987654|notes|rawText/);
+    expect(response.text).not.toMatch(/PRIVATE|39\.987654|116\.987654/);
   });
 
   it('denies both actions for expired or revoked links', async () => {
