@@ -13,6 +13,7 @@ import {
   compareTripNodes,
   InsightCoverageItem,
   InsightEnrichments,
+  isStop,
   mergeInsightEnrichments,
   NodeType,
   PlaceFact,
@@ -588,21 +589,19 @@ export class InsightsService {
   }
 
   private routeRequests(snapshot: TripSnapshot): RouteRequest[] {
-    const nodes = [...snapshot.nodes].sort(compareTripNodes);
+    const stops = [...snapshot.nodes].sort(compareTripNodes).filter(isStop);
     const preferredTransport = snapshot.metadata?.preferredTransport;
     const mode = roadMode(preferredTransport);
     const routeRequests: RouteRequest[] = [];
     let optimizationSegment = 0;
-    for (let index = 0; index < nodes.length - 1 && routeRequests.length < 20; index += 1) {
-      const from = nodes[index];
-      const to = nodes[index + 1];
+    for (let index = 0; index < stops.length - 1 && routeRequests.length < 20; index += 1) {
+      const from = stops[index];
+      const to = stops[index + 1];
       const fromDay = localDate(from.startTime, snapshot.timeZone);
       const toDay = localDate(to.startTime, snapshot.timeZone);
       const fromHasPlace = (from.latitude != null && from.longitude != null) || Boolean(from.location.trim());
       const toHasPlace = (to.latitude != null && to.longitude != null) || Boolean(to.location.trim());
-      if (from.type === NodeType.TRANSPORT
-        || to.type === NodeType.TRANSPORT
-        || from.type === NodeType.ACCOMMODATION
+      if (from.type === NodeType.ACCOMMODATION
         || to.type === NodeType.ACCOMMODATION
         || fromDay !== toDay
         || !fromHasPlace
@@ -610,6 +609,11 @@ export class InsightsService {
         optimizationSegment += 1;
         continue;
       }
+      const reorderable = from.type !== NodeType.TRANSPORT
+        && to.type !== NodeType.TRANSPORT
+        && !isFixed(from)
+        && !isFixed(to);
+      if (!reorderable) optimizationSegment += 1;
       routeRequests.push({
         fromNodeId: from.id, toNodeId: to.id,
         from: {
@@ -624,9 +628,11 @@ export class InsightsService {
           location: to.location,
           title: to.title,
         },
-        optimizationGroup: `${fromDay}:${optimizationSegment}`,
-        fromSequenceIndex: index,
-        toSequenceIndex: index + 1,
+        ...(reorderable ? {
+          optimizationGroup: `${fromDay}:${optimizationSegment}`,
+          fromSequenceIndex: index,
+          toSequenceIndex: index + 1,
+        } : {}),
         region: snapshot.destination,
         mode,
         transportPreference: preferredTransport,

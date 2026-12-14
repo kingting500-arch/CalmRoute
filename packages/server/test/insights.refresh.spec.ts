@@ -193,6 +193,31 @@ describe('insight refresh boundaries', () => {
     });
   });
 
+  it('requests real routes to fixed transport stations without including them in reorder optimization groups', async () => {
+    const { service, maps, weather } = serviceFixture();
+    const resolveSnapshot = (service as unknown as {
+      resolveSnapshot: ReturnType<typeof vi.fn>;
+    }).resolveSnapshot;
+    const resolution = await resolveSnapshot('trip-1', 'user-1');
+    resolution.snapshot.destination = '杭州';
+    resolution.snapshot.nodes = [
+      { id: 'a', tripId: 'trip-1', type: 'ATTRACTION', title: '河坊街', location: '河坊街', latitude: 30.2405, longitude: 120.1683, startTime: '2026-08-13T07:00:00Z', endTime: '2026-08-13T08:00:00Z', sortOrder: 0, notes: '', metadata: {}, createdAt: generatedAt, updatedAt: generatedAt },
+      { id: 'b', tripId: 'trip-1', type: 'TRANSPORT', title: '杭州东站高铁', location: '杭州东站', latitude: 30.2974, longitude: 120.2054, isLocked: true, startTime: '2026-08-13T10:00:00Z', endTime: '2026-08-13T11:00:00Z', sortOrder: 1, notes: '', metadata: { anchorKind: 'departure' }, createdAt: generatedAt, updatedAt: generatedAt },
+    ];
+    maps.getRoutes.mockResolvedValue({ facts: [], places: [], optimizations: [], coverage: { status: 'complete' }, attribution: TENCENT_MAP_ATTRIBUTION });
+    weather.getForecast.mockResolvedValue({ facts: [], coverage: { status: 'not_requested' }, attribution: QWEATHER_ATTRIBUTION });
+
+    await service.refresh('trip-1', 'user-1');
+
+    expect(maps.getRoutes.mock.calls[0][0]).toHaveLength(1);
+    expect(maps.getRoutes.mock.calls[0][0][0]).toMatchObject({
+      fromNodeId: 'a',
+      toNodeId: 'b',
+      region: '杭州',
+    });
+    expect(maps.getRoutes.mock.calls[0][0][0].optimizationGroup).toBeUndefined();
+  });
+
   it('reuses this refresh geocoding result for text-only place weather', async () => {
     const { service, maps, weather } = serviceFixture();
     const resolveSnapshot = (service as unknown as {
