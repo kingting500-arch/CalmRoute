@@ -9,18 +9,21 @@ export function detectLocale(languages = globalThis.navigator?.languages, fallba
   return 'en';
 }
 
-const key = 'calmroute.locale';
-function initialLocale(): SupportedLocale {
+export const localeKey = 'calmroute.locale';
+function storedLocale(): SupportedLocale | undefined {
   try {
-    const stored = localStorage.getItem(key);
+    const stored = localStorage.getItem(localeKey);
     if (stored === 'zh-CN' || stored === 'zh-TW' || stored === 'en') return stored;
   } catch { /* Session-only mode in a storage-restricted browser. */ }
-  return detectLocale();
 }
 
-let locale = initialLocale();
-export const getLocale = () => locale;
+let locale: SupportedLocale | undefined;
+export const getLocale = () => locale ?? restoreLocale();
+export function restoreLocale() {
+  locale = storedLocale() ?? locale ?? detectLocale();
+  return locale;
+}
 export function rememberLocale(next: SupportedLocale) {
   locale = next;
-  try { localStorage.setItem(key, next); } catch { /* Keep in memory. */ }
+  try { localStorage.setItem(localeKey, next); } catch { /* Keep in memory. */ }
 }

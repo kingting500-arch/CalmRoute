@@ -3,12 +3,63 @@ import { fireEvent, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { getRecordedDemo } from '../lib/demo-bundle';
 import { mapLinks } from '../lib/navigation';
+import { demoFacts } from '../lib/workbench';
 import { renderPage } from '../test/renderPage';
 import { RouteSketch } from './RouteSketch';
 
 const { trip } = getRecordedDemo('hangzhou-2d-messy', 'en');
 const zone = trip.timeZone!;
 const [first, second, third] = trip.nodes;
+
+function checkLabels(container: HTMLElement, titles: string[]) {
+  const svg = container.querySelector('.sketch-canvas svg')!;
+  const [, , width, height] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+  const labels = [...svg.querySelectorAll('.sketch-place')];
+  expect(labels.map(label => label.textContent)).toEqual(titles);
+  // jsdom lacks SVG getBBox. Check the 13px CJK lines against the actual hit
+  // areas and duration badges, without depending on specific coordinates.
+  const boxes = [
+    ...[...svg.querySelectorAll('.sketch-hit')].map(dot => ({
+      x: Number(dot.getAttribute('cx')), y: Number(dot.getAttribute('cy')), w: 22, h: 22,
+    })),
+    ...[...svg.querySelectorAll('.sketch-minutes')].map(badge => {
+      const [x, y] = badge.getAttribute('transform')!.slice(10, -1).split(' ').map(Number);
+      return { x, y, w: 32, h: 12 };
+    }),
+    ...labels.flatMap(label => [...label.querySelectorAll('tspan')].map(line => ({
+      x: Number(line.getAttribute('x')), y: Number(line.getAttribute('y')), w: line.textContent!.length * 6.5, h: 8,
+    }))),
+  ];
+  for (const [i, a] of boxes.entries()) {
+    expect(a.x - a.w >= 0 && a.x + a.w <= width && a.y - a.h >= 0 && a.y + a.h <= height).toBe(true);
+    for (const b of boxes.slice(i + 1)) {
+      expect(Math.abs(a.x - b.x) >= a.w + b.w || Math.abs(a.y - b.y) >= a.h + b.h).toBe(true);
+    }
+  }
+}
+
+it('keeps all six Hangzhou labels, including branch names, clear of markers and transfer badges', () => {
+  const stops = trip.nodes.slice(0, 6);
+  const { container } = renderPage(<RouteSketch nodes={stops} zone={zone} facts={demoFacts(trip)} />);
+  expect(container.querySelectorAll('.sketch-minutes').length).toBeGreaterThan(0);
+  checkLabels(container, stops.map(stop => stop.title));
+});
+
+it('expands the viewBox instead of clipping labels when many stops share a coordinate', () => {
+  const stops = Array.from({ length: 12 }, (_, index) => ({ ...third, id: 'stop-' + index, sortOrder: index }));
+  const { container } = renderPage(<RouteSketch nodes={stops} zone={zone} />);
+  const viewBox = container.querySelector('.sketch-canvas svg')!.getAttribute('viewBox')!;
+  expect(Number(viewBox.split(' ')[3])).toBeGreaterThan(330);
+  checkLabels(container, stops.map(stop => stop.title));
+});
+
+it('wraps English map labels between words without shortening the name', () => {
+  const title = 'Xixi National Wetland Park';
+  const { container } = renderPage(<RouteSketch nodes={[{ ...first, title }]} zone={zone} />);
+  const lines = [...container.querySelectorAll('.sketch-place tspan')].map(line => line.textContent!.trim());
+  expect(lines.length).toBeGreaterThan(1);
+  expect(lines.join(' ')).toBe(title);
+});
 
 it('marks a reversal with a directed, verified transfer time and supports keyboard selection', () => {
   const onHover = vi.fn(), onSelect = vi.fn();

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18next from 'i18next';
 import type { PlanningJobView, PlanningQuestion, PlanningSessionView } from '@huaixu/shared';
@@ -20,6 +20,14 @@ const job: PlanningJobView = {
   id: 'j', sessionId: 's', kind: 'generate', status: 'queued', stage: 'queued',
   deadline: '2026-12-13T00:01:00Z', errorCode: null,
 };
+const preview: PlanningSessionView = {
+  ...session, version: 4, draftVersion: 1, profile: { ...session.profile, datesDecided: true },
+  draft: {
+    title: '杭州，慢慢来', days: 2, destination: '杭州', quality: 'basic', timeZone: 'Asia/Shanghai',
+    planningMethod: 'fallback', rationale: '', notices: [], sources: [],
+    items: [{ id: 'stop', dayIndex: 1, type: 'free', start: '13:00', end: '14:00', title: '午后休息', reason: '' }],
+  },
+};
 const ask = (id: PlanningQuestion['id'], ...options: string[]): PlanningSessionView => ({
   ...session, ready: false, question: { id, title: '', hint: '', options: options.map(value => ({ value, label: value })) },
 });
@@ -36,17 +44,12 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.restoreAllMocks(); });
 
-it('follows the current question and version, previews an undated fallback and saves the dated trip', async () => {
+it('lets Decide later save a fallback directly with tomorrow’s date in the trip time zone', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-31T16:30:00Z'));
   const create = vi.spyOn(api, 'createPlan').mockResolvedValue({ ...session, job: { ...job, kind: 'interpret' } });
   const jobs = vi.spyOn(api, 'job')
     .mockResolvedValueOnce({ ...job, kind: 'interpret', status: 'succeeded', session: ask('dates', 'undecided') })
-    .mockResolvedValueOnce({ ...job, id: 'draft', status: 'degraded', session: {
-      ...session, version: 4, draftVersion: 1, draft: {
-        title: '杭州，慢慢来', days: 2, destination: '杭州', quality: 'basic', timeZone: 'Asia/Shanghai',
-        planningMethod: 'fallback', rationale: '', notices: [], sources: [],
-        items: [{ id: 'stop', dayIndex: 1, type: 'free', start: '13:00', end: '14:00', title: '午后休息', reason: '' }],
-      },
-    } });
+    .mockResolvedValueOnce({ ...job, id: 'draft', status: 'degraded', session: preview });
   const answer = vi.spyOn(api, 'answer')
     .mockResolvedValueOnce({ ...ask('constraints', '[]', 'fixed'), version: 3 })
     .mockResolvedValueOnce({ ...session, version: 4 });
@@ -63,12 +66,35 @@ it('follows the current question and version, previews an undated fallback and s
   expect(generate).toHaveBeenCalledWith('s', 4, expect.any(String));
   expect(jobs.mock.calls).toEqual([['j'], ['draft']]);
   expect(screen.getByText('Afternoon break')).toBeTruthy();
+  expect((screen.getByLabelText('Start date') as HTMLInputElement).value).toBe('2027-01-02');
+  expect(screen.getByText(/tentative start date/)).toBeTruthy();
   click('Save trip');
-  expect(adopt).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2027-01-23' } });
+  expect(await screen.findByText('/trips/my-trip')).toBeTruthy();
+  expect(adopt).toHaveBeenCalledWith('s', 1, '2027-01-02');
+});
+
+it('localizes the tentative date hint and saves the date chosen instead', async () => {
+  vi.spyOn(api, 'createPlan').mockResolvedValue(preview);
+  const adopt = vi.spyOn(api, 'adopt').mockResolvedValue({ session, tripId: 'my-trip' });
+  start();
+  const date = await screen.findByLabelText('Start date');
+  await act(async () => { await i18next.changeLanguage('zh-CN'); });
+  expect(screen.getByText(/出发日期暂定/)).toBeTruthy();
+  await act(async () => { await i18next.changeLanguage('zh-TW'); });
+  expect(screen.getByText(/出發日期暫定/)).toBeTruthy();
+  await act(async () => { await i18next.changeLanguage('en'); });
+  fireEvent.change(date, { target: { value: '2027-01-23' } });
+  expect(screen.queryByText(/tentative start date/)).toBeNull();
   click('Save trip');
   expect(await screen.findByText('/trips/my-trip')).toBeTruthy();
   expect(adopt).toHaveBeenCalledWith('s', 1, '2027-01-23');
+});
+
+it('keeps a previously confirmed start date without a tentative hint', async () => {
+  vi.spyOn(api, 'createPlan').mockResolvedValue({ ...preview, profile: { ...preview.profile, startDate: '2027-03-06' } });
+  start();
+  expect((await screen.findByLabelText('Start date') as HTMLInputElement).value).toBe('2027-03-06');
+  expect(screen.queryByText(/tentative start date/)).toBeNull();
 });
 
 it('sends confirmed fixed bookings as structured constraints, preserving the destination and buffer', async () => {

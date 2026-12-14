@@ -15,7 +15,7 @@ it('only draws the public stop order even if a stale response includes private f
   const { trip, optimization } = getRecordedDemo('hangzhou-2d-messy', 'en');
   const view: ShareView = {
     trip: { ...trip, timeZone: 'Asia/Shanghai', metadata: {}, comfortScore: null,
-      nodes: trip.nodes.map(node => ({ ...node, notes: 'PRIVATE_NOTE', metadata: { raw: 'PRIVATE_RAW' } })) },
+      nodes: trip.nodes.map(node => ({ ...node, notes: 'PRIVATE_NOTE', metadata: { source: 'tencent_map', raw: 'PRIVATE_RAW' } })) },
     user: { nickname: 'Guest', avatarUrl: '' }, proof: optimization.proof,
     analysis: { comfortScore: null, risks: [] },
     overview: { completionPercent: 0, pendingCount: 0, riskCount: 0, unresolvedCount: 0, nodeCount: 0, checklist: [] },
@@ -23,6 +23,7 @@ it('only draws the public stop order even if a stale response includes private f
   vi.spyOn(api, 'share').mockResolvedValue(view);
   const { container } = renderPage(<SharePage />, '/s/public', '/s/:token');
   await screen.findByRole('heading', { name: trip.title });
+  expect(screen.getByRole('button', { name: 'Copy to my trips' })).toBeTruthy();
   expect(container.querySelector('[data-coverage="schematic"]')).toBeTruthy();
   expect(container.innerHTML).not.toMatch(/PRIVATE_NOTE|PRIVATE_RAW|tocoord=|latitude|longitude/);
   expect(container.querySelectorAll('.share-proof .metrics strong')).toHaveLength(4);

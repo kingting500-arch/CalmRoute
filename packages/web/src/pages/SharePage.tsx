@@ -92,12 +92,12 @@ export function SharePage() {
         <p><CalendarDays size={16} />{format(trip.startDate)}{trip.startDate !== trip.endDate && ' – ' + format(trip.endDate)}</p>
       </div>
       <button className="action share-fork" disabled={!!query.data.savedAt || !online || fork.isPending}
-        onClick={() => fork.mutate()}><Copy size={17} />{t(fork.isPending ? 'busy' : 'fork')}{!fork.isPending && ' (Fork)'}</button>
+        onClick={() => fork.mutate()}><Copy size={17} />{t(fork.isPending ? 'busy' : 'fork')}</button>
     </header>
     <Source {...query.data} />
     {fork.isError && <p role="alert">{text('forkFailed')}</p>}
     <section className="share-proof surface">
-      <h2><Sparkles size={19} />Calm Proof · {text('latest')}</h2>
+      <h2><Sparkles size={19} />{t('proofTitle')} · {text('latest')}</h2>
       {proof ? <ProofMetrics figures={proof} /> : <p>{text('noProof')}</p>}
     </section>
     <SharedItinerary key={token} trip={trip} />

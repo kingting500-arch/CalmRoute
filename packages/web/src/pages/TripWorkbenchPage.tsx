@@ -204,9 +204,9 @@ function Workbench({ reading }: { reading: Reading<Trip> }) {
     <Source {...reading} />
     {mobile && <>
       <div className="wb-overview">
-        <span><CircleGauge size={16} />Comfort <b>{score ?? '—'}</b></span>
+        <span><CircleGauge size={16} />{t('wbComfortShort')} <b>{score ?? '—'}</b></span>
         <span><AlertTriangle size={15} />{blocked} {t('wbBlocking')}</span>
-        <span><Clock3 size={15} />{travel == null ? '—' : (travel >= 60 ? Math.floor(travel / 60) + 'h' : '') + travel % 60 + 'm'} {t('wbTravel')}</span>
+        <span><Clock3 size={15} />{travel == null ? '—' : (travel >= 60 ? Math.floor(travel / 60) + t('hourShort') : '') + travel % 60 + t('minuteShort')} {t('wbTravel')}</span>
       </div>
       <div className="segments wb-tabs">
         {tabs.map(([name, label]) => <button key={name} data-testid={'tab-' + name}

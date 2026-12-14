@@ -8,6 +8,8 @@ const proxy = { '/api': { target: 'http://localhost:3000', changeOrigin: false }
 
 export default defineConfig({
   resolve: { alias: [{ find: /^@huaixu\/shared$/, replacement: fileURLToPath(new URL('../shared/src/index.ts', import.meta.url)) }] },
+  // Keep the recordings preloaded for the first paint and cache them independently of UI changes.
+  build: { rollupOptions: { output: { manualChunks: { recordings: ['./src/lib/demo-recordings.json'] } } } },
   server: { proxy },
   preview: { proxy },
   plugins: [

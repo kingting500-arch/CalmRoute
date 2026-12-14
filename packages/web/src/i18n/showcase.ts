@@ -1,9 +1,48 @@
+import type { SupportedLocale } from '@huaixu/shared';
+
+const cities = {
+  hangzhou: ['杭州', '杭州', 'Hangzhou'],
+  chengdu: ['成都', '成都', 'Chengdu'],
+  beijing: ['北京', '北京', 'Beijing'],
+} as const;
+
+// The keys are the original zh-CN map names in the recordings. Only translate display text.
+const demoPlaces: Record<string, readonly [traditional: string, english: string]> = {
+  ...Object.fromEntries(Object.values(cities).map(([name, tw, en]) => [name, [tw, en] as const])),
+  西湖湖滨公园: ['西湖湖濱公園', 'West Lake Lakeside Park'],
+  断桥残雪: ['斷橋殘雪', 'Broken Bridge in Winter'],
+  '浙江省博物馆（孤山馆区）': ['浙江省博物館（孤山館區）', 'Zhejiang Provincial Museum (Gushan)'],
+  灵隐寺: ['靈隱寺', 'Lingyin Temple'],
+  河坊街: ['河坊街', 'Hefang Street'],
+  西溪国家湿地公园: ['西溪國家濕地公園', 'Xixi National Wetland Park'],
+  雷峰塔: ['雷峰塔', 'Leifeng Pagoda'],
+  龙井村: ['龍井村', 'Longjing Village'],
+  杭州东站高铁: ['杭州東站高鐵', 'High-speed train from Hangzhou East'],
+  成都大熊猫繁育研究基地: ['成都大熊貓繁育研究基地', 'Chengdu Research Base of Giant Panda Breeding'],
+  宽窄巷子: ['寬窄巷子', 'Kuanzhai Alleys'],
+  锦里古街: ['錦里古街', 'Jinli Ancient Street'],
+  成都太古里: ['成都太古里', 'Taikoo Li Chengdu'],
+  玉林路火锅: ['玉林路火鍋', 'Hot pot on Yulin Road'],
+  故宫博物院: ['故宮博物院', 'Palace Museum'],
+  颐和园: ['頤和園', 'Summer Palace'],
+  天坛公园: ['天壇公園', 'Temple of Heaven Park'],
+  圆明园: ['圓明園', 'Old Summer Palace'],
+  北京动物园: ['北京動物園', 'Beijing Zoo'],
+  景山公园: ['景山公園', 'Jingshan Park'],
+  北京海洋馆: ['北京海洋館', 'Beijing Aquarium'],
+};
+
+export function demoPlace(name: string, locale: SupportedLocale) {
+  if (locale === 'zh-CN') return name;
+  return demoPlaces[name]?.[locale === 'zh-TW' ? 0 : 1] ?? name;
+}
+
 export const showcaseMessages = {
+  ...cities,
   demoHangzhou: ['体验示例：杭州两日踩坑版', '體驗範例：杭州兩日踩坑版', 'Try a busy weekend in Hangzhou'],
-  demoChallenge: ['西湖和断桥撞了时间，还要赶上 17:10 的高铁。', '西湖和斷橋撞了時間，還得趕上 17:10 的高鐵。', 'Two overlapping stops and a train to catch at 17:10.'],
-  illustration: ['杭州两日 · 优化示意', '杭州兩日 · 最佳化示意', 'Hangzhou · Illustrated preview'],
-  previewNote: ['示意数据，完整示例以核验结果为准。', '示意資料，完整範例以核對結果為準。', 'Illustrative figures. Open the sample for verified results.'],
+  demoDay: ['第{{n}}天', '第{{n}}天', 'D{{n}}'],
   recordedPreview: ['{{city}} · 录制预览', '{{city}} · 錄製預覽', '{{city}} · Recorded preview'],
+  recordedScores: ['评分取自录制时的版本，当前评分可能不同。', '評分取自錄製時的版本，目前評分可能不同。', 'Scores were recorded with an earlier version and may differ today.'],
   demoLinks: ['更多示例', '更多範例', 'More samples'],
   chengduTrip: ['成都美食一日', '成都美食一日', 'Chengdu food tour'],
   beijingTrip: ['北京亲子两日', '北京親子兩日', 'Beijing with kids'],
@@ -11,9 +50,10 @@ export const showcaseMessages = {
   previousStart: ['原定 {{time}}', '原訂 {{time}}', 'Was {{time}}'],
   routeSketch: ['路线草图', '路線草圖', 'Route sketch'],
   routeUnavailable: ['地点坐标不足，暂时无法连成路线。', '地點座標不足，暫時無法連成路線。', 'Too few mapped stops to draw this route.'],
-  routeHint: ['按停留顺序连线，虚线为原路线，实线为优化路线。', '依停留順序連線，虛線為原路線，實線為調整後的路線。', 'Dashed lines show the original order. Solid lines show the revised route.'],
-  beforeTitle: ['Before · 原行程', 'Before · 原行程', 'Before · Original'],
-  afterTitle: ['After · 从容方案', 'After · 從容方案', 'After · Revised'],
+  routeOriginal: ['红色虚线按原行程顺序连接各站。', '紅色虛線依原行程順序連接各站。', 'The dashed red line follows the original route.'],
+  routeHint: ['绿色实线为优化路线，虚线为原路线。', '綠色實線為調整後的路線，虛線為原路線。', 'The green line shows the revised route. Dashes show the original.'],
+  beforeTitle: ['原行程', '原行程', 'Original itinerary'],
+  afterTitle: ['从容方案', '從容方案', 'Revised itinerary'],
   changes: ['仅看变化', '只看變動', 'Changes'],
   overlayAndChanges: ['路线叠加与逐条变更', '路線疊圖與逐項變動', 'Routes and changes'],
   scoreFull: ['舒适度', '舒適度', 'Comfort Score'],
@@ -59,7 +99,9 @@ export const showcaseMessages = {
   overlap: ['重叠 {{n}} 分钟', '重疊 {{n}} 分鐘', '{{n}} min overlap'],
   proofCount: ['{{n}} 项变更', '{{n}} 項變動', '{{n}} changes'],
   selectedCount: ['已选 {{selected}} / {{total}} 项', '已選 {{selected}} / {{total}} 項', '{{selected}} / {{total}} selected'],
-  selectionHint: ['图表仍显示完整方案。接受时会重新核验勾选项，通过后才更新。', '圖表仍顯示完整方案。接受時會重新核對勾選項目，通過後才更新。', 'Figures show the full proposal. Only selected changes will be rechecked and saved if valid.'],
+  selectionHint: ['指标按勾选项重新核验，时间线和路线图保留完整方案。', '指標依勾選項目重新核對，時間軸和路線圖保留完整方案。', 'Figures reflect your selection. The timelines and map show the full proposal.'],
+  retryPreview: ['重试核验', '重試核對', 'Retry verification'],
+  renewProof: ['此方案缺少核验数据，请返回行程重新优化。', '此方案缺少核對資料，請回到行程重新調整。', 'Verification data is missing. Reopen the trip to optimize it again.'],
   applyChanges: ['接受并更新行程', '接受並更新行程', 'Accept and update trip'],
   keep: ['保留原行程', '保留原行程', 'Keep original'],
   rechecking: ['正在重新核验…', '正在重新核對…', 'Rechecking…'],

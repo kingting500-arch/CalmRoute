@@ -23,10 +23,10 @@ const lake = {
   confidence: 'high', latitude: 30.2, longitude: 120.2,
 } as ImportRow;
 
-function serveDraft(rows: ImportRow[], source: ImportDraft['source']) {
+function serveDraft(rows: ImportRow[], source: ImportDraft['source'], suggestedStartDate?: string) {
   const requests = vi.fn<typeof fetch>(async (url) => {
     if (url === '/api/auth/guest') return Response.json({ user: { id: 'visitor' } });
-    if (url === '/api/import/extract') return Response.json({ draftId: 'draft', rows, source });
+    if (url === '/api/import/extract') return Response.json({ draftId: 'draft', rows, source, suggestedStartDate });
     if (url === '/api/import/commit?locale=en') return Response.json({ trip: { id: 'saved', userId: 'visitor' } });
     throw new Error('Unexpected path ' + url);
   });
@@ -62,6 +62,7 @@ it('checks original quotes, surfaces rule and map fallback, edits and locks stop
   fireEvent.change(stop.getByLabelText('Day'), { target: { value: '2' } });
   fireEvent.change(stop.getByLabelText('Type'), { target: { value: 'DINING' } });
   fireEvent.change(stop.getByLabelText('Start time'), { target: { value: '22:40' } });
+  expect(stop.queryByText('Estimated time')).toBeNull();
   expect(save.disabled).toBe(true);
   fireEvent.change(stop.getByLabelText('End time'), { target: { value: '24:00' } });
   fireEvent.click(stop.getByRole('checkbox', { name: 'Fixed stop' }));
@@ -74,6 +75,52 @@ it('checks original quotes, surfaces rule and map fallback, edits and locks stop
     ],
   });
   expect(completeDiagnosis).toHaveBeenCalled();
+});
+
+it('prefills the extracted date and preserves an explicit start and a preselected lock', async () => {
+  const quote = '09:00 西湖斷橋';
+  const request = serveDraft([{ ...lake, quote, isLocked: true }], 'rules', '2027-01-09');
+  await language('en');
+  renderPage(<ImportPage />, '/import');
+  fireEvent.change(screen.getByLabelText('Itinerary text'), { target: { value: '2027-01-09\n' + quote } });
+  fireEvent.click(screen.getByRole('button', { name: 'Extract and check' }));
+  const date = await screen.findByLabelText('Start date') as HTMLInputElement;
+  expect(date.value).toBe('2027-01-09');
+  expect(date.required).toBe(true);
+  expect(screen.getByText('*')).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: 'Fixed stop' }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByText('Estimated time')).toBeNull();
+  fireEvent.change(date, { target: { value: '2027-01-10' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save trip' }));
+  await screen.findByText('/trips/saved');
+  expect(request('/api/import/commit?locale=en')).toMatchObject({
+    startDate: '2027-01-10', rows: [{ isLocked: true, start: '09:00' }],
+  });
+});
+
+it('focuses a missing date, translates the inline error and clears it after selection', async () => {
+  const request = serveDraft([lake], 'ai');
+  await language('en');
+  renderPage(<ImportPage />, '/import');
+  fireEvent.change(screen.getByLabelText('Itinerary text'), { target: { value: lake.quote } });
+  fireEvent.click(screen.getByRole('button', { name: 'Extract and check' }));
+  const date = await screen.findByLabelText('Start date') as HTMLInputElement;
+  expect(date.value).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: 'Save trip' }));
+  expect(document.activeElement).toBe(date);
+  expect(date.getAttribute('aria-invalid')).toBe('true');
+  expect(screen.getByRole('alert').textContent).toBe('Please select a start date.');
+  expect(fetch).not.toHaveBeenCalledWith('/api/import/commit?locale=en', expect.anything());
+  await language('zh-CN');
+  expect(screen.getByRole('alert').textContent).toBe('请选择出发日期。');
+  await language('zh-TW');
+  expect(screen.getByRole('alert').textContent).toBe('請選擇出發日期。');
+  fireEvent.change(date, { target: { value: '2027-01-10' } });
+  expect(screen.queryByRole('alert')).toBeNull();
+  await language('en');
+  fireEvent.click(screen.getByRole('button', { name: 'Save trip' }));
+  await screen.findByText('/trips/saved');
+  expect(request('/api/import/commit?locale=en').startDate).toBe('2027-01-10');
 });
 
 it('rejects an invented quote and discards stale coordinates on a place edit', async () => {

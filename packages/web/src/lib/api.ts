@@ -1,15 +1,16 @@
 import type {
   ApplyOptimizationRequest, CalmProof, DemoCloneResponse, DemoSlug, DemoSummary, GatewayStatus,
   GuestAuthRequest, GuestAuthResponse, ImportCommitRequest, ImportCommitResult, ImportDraft,
-  ImportExtractRequest, OptimizationChangeResponse, OptimizeRequest, OptStreamEvent, PlanningJobView,
-  PlanningSessionView, ShareForkResponse, ShareView, SupportedLocale, Trip, TripDerived, TripNode,
-  TripOptimization, UndoOptimizationRequest, TripInsight, UpdateNodeDto, CreateNodeDto,
+  ImportExtractRequest, OptimizationChangeResponse, OptimizationPreview, OptimizeRequest, OptStreamEvent,
+  PlanningJobView, PlanningSessionView, PreviewOptimizationRequest, ShareForkResponse, ShareView,
+  SupportedLocale, Trip, TripDerived, TripNode, TripOptimization, UndoOptimizationRequest, TripInsight,
+  UpdateNodeDto, CreateNodeDto,
 } from '@huaixu/shared';
 import { getLocale } from '../i18n/locale';
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message = `HTTP ${status}`) {
-    super(message);
+  constructor(readonly status: number, readonly detail?: string, readonly blockers: string[] = []) {
+    super(detail || `HTTP ${status}`);
     this.name = 'ApiError';
   }
 }
@@ -31,6 +32,13 @@ async function send<T>(path: string, method: Method = 'GET', body?: object, time
       headers: method === 'GET' ? {} : { 'Content-Type': 'application/json', 'X-CalmRoute': '1' },
       body: body && JSON.stringify(body),
     });
+    if (response.status === 409) {
+      const error = await response.json().catch(() => null);
+      const message = typeof error?.message === 'string' ? error.message : undefined;
+      const blockers = Array.isArray(error?.blockers)
+        ? error.blockers.filter((line: unknown): line is string => typeof line === 'string') : [];
+      throw new ApiError(response.status, message, blockers);
+    }
     if (!response.ok) throw new ApiError(response.status);
     return await response.json();
   } catch (error) {
@@ -93,7 +101,7 @@ async function request<T>(path: string, body?: object, method: Method = body ? '
 }
 
 const trip = (id: string) => `/trips/${encodeURIComponent(id)}`;
-const preview = (id: string, optId: string) => `${trip(id)}/optimize/${encodeURIComponent(optId)}`;
+const optimizationPath = (id: string, optId: string) => `${trip(id)}/optimize/${encodeURIComponent(optId)}`;
 const plan = (id: string) => `/planning/sessions/${encodeURIComponent(id)}`;
 const share = (token: string) => `/shares/${encodeURIComponent(token)}`;
 // Strict DTOs reject extra body keys on answer, adopt, commit, apply and undo.
@@ -118,7 +126,7 @@ function stream(id: string, optId: string, onEvent: (event: OptStreamEvent) => v
   }
   void guest().then(() => {
     if (stopped) return;
-    source = new EventSource(localized(`/api${preview(id, optId)}/stream`), { withCredentials: true });
+    source = new EventSource(localized(`/api${optimizationPath(id, optId)}/stream`), { withCredentials: true });
     source.onopen = () => { if (!stopped) onConnected?.(true); };
     source.onmessage = ({ data }) => {
       if (stopped) return;
@@ -219,9 +227,11 @@ export const api = {
     ...options, locale: getLocale(), stream: true, idempotencyKey: options.idempotencyKey ?? crypto.randomUUID(),
   } satisfies OptimizeRequest),
   stream,
-  optimization: (id: string, optId: string) => request<TripOptimization>(localized(preview(id, optId))),
+  optimization: (id: string, optId: string) => request<TripOptimization>(localized(optimizationPath(id, optId))),
+  preview: (id: string, optId: string, body: PreviewOptimizationRequest) =>
+    request<OptimizationPreview>(`${optimizationPath(id, optId)}/preview`, body),
   apply: (id: string, optId: string, body: ApplyOptimizationRequest) =>
-    request<OptimizationChangeResponse>(localized(`${preview(id, optId)}/apply`), body),
+    request<OptimizationChangeResponse>(localized(`${optimizationPath(id, optId)}/apply`), body),
   undo: (id: string, optId: string, body: UndoOptimizationRequest = {}) =>
-    request<OptimizationChangeResponse>(localized(`${preview(id, optId)}/undo`), body),
+    request<OptimizationChangeResponse>(localized(`${optimizationPath(id, optId)}/undo`), body),
 };

@@ -59,23 +59,9 @@ export function gap(from: TripNode, to: TripNode) {
   return Math.floor((Date.parse(to.startTime) - Date.parse(from.endTime)) / 60000);
 }
 
-function breakdown(snapshot: TripSnapshot, days: Map<string, TripNode[]>, issues: Issue[]) {
-  // These six diagnostic bars show the proportion of checks passed, not a second scoring model.
-  const checks: boolean[][] = [[], [], [], [], [], []];
+function addMealTips(snapshot: TripSnapshot, days: Map<string, TripNode[]>, issues: Issue[]) {
   for (const [date, nodes] of days) {
-    const problems = issues.filter(i => i.date === date);
-    const pass = (id: string, ...cats: Issue['category'][]) =>
-      !problems.some(p => cats.includes(p.category) && p.nodeIds.includes(id));
-    const { active, hours, limit, scenic, scenicLimit, longest, first, last, early, late } = dayLoad(snapshot, nodes);
-    for (const { id } of nodes) {
-      checks[0].push(pass(id, 'time_overlap', 'attraction_closed', 'missed_deadline', 'invalid_schedule', 'locked_node', 'outside_trip_dates'));
-    }
-    for (const { id } of nodes.filter(isStop).slice(1)) {
-      checks[1].push(pass(id, 'insufficient_commute', 'missed_deadline', 'backtracking'));
-    }
-    checks[2].push(hours <= limit, scenic <= scenicLimit);
-    checks[3].push(longest <= 240, !problems.some(p => p.category === 'missing_buffer'));
-    checks[5].push(first >= early, last <= late, !problems.some(p => p.category === 'weather_exposure'));
+    const { active, first, last } = dayLoad(snapshot, nodes);
     for (const [start, end] of [[690, 810], [1050, 1170]]) {
       if (!active.length || first > start || last < end) continue;
       let cursor = start;
@@ -90,11 +76,9 @@ function breakdown(snapshot: TripSnapshot, days: Map<string, TripNode[]>, issues
         occupied.push(n.id);
       }
       available ||= end - cursor >= 30;
-      checks[4].push(available);
       if (!available) issues.push({ category: 'meal_gap', severity: 'tip', nodeIds: occupied, date, source: 'rules' });
     }
   }
-  return checks.map(row => row.length ? Math.round(row.filter(Boolean).length * 100 / row.length) : null);
 }
 
 export function diagnose(trip: Trip, insight?: TripInsight) {
@@ -111,7 +95,8 @@ export function diagnose(trip: Trip, insight?: TripInsight) {
   const days = groupDays(nodes, snapshot.timeZone);
   const result = evaluateSchedule(snapshot, facts);
   const issues = radar(demo ? result.pitfalls : insight?.pitfalls ?? result.pitfalls, insight?.recommendations ?? [], snapshot);
-  const bars = breakdown(snapshot, days, issues);
+  addMealTips(snapshot, days, issues);
+  const bars = demo ? result.bars : insight?.comfort.bars ?? result.bars;
   issues.sort((a, b) => rank[a.severity] - rank[b.severity]);
   const score = nodes.length ? (!demo && insight ? insight.comfort.score : result.score) : null;
   const leg = (a: TripNode, b: TripNode) => routeBetween(a, b, facts, trip.metadata?.preferredTransport);

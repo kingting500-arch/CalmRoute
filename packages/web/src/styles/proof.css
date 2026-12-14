@@ -87,9 +87,34 @@ article[data-active=true] { outline: 2px solid var(--brand-sage); }
 .change-list input { width: 18px; height: 18px; margin-top: 2px; flex: none; }
 .change-list b { display: inline-block; font-size: var(--text-meta); color: var(--brand-pine); background: var(--brand-sage-soft); border-radius: 6px; padding-inline: 6px; margin-right: 3px; }
 .change-list small { display: block; }
-.decision { padding-top: 10px; border-top: 1px solid var(--border-hairline); font-size: var(--text-meta); }
-.decision-buttons { margin-top: 8px; display: flex; align-items: stretch; gap: 14px; font-size: 14px; }
-.decision-buttons .action { flex: 1; padding-inline: 10px; }
+.decision {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom));
+  box-shadow: 0 -8px 24px -16px rgb(53 44 25 / 35%);
+  border-radius: 16px;
+  font-size: var(--text-meta);
+}
+#root:has(.decision) > .banner:not(.undo-toast) { top: calc(70px + env(safe-area-inset-top)); bottom: auto; }
+.decision-status { min-width: 0; max-height: 25dvh; overflow-y: auto; scrollbar-width: thin; }
+.decision-status > div + div { margin-top: 4px; }
+.decision-status strong { display: block; font-size: 14px; }
+.proof-blockers {
+  color: var(--risk-blocking);
+  background: var(--risk-blocking-bg);
+  border-left: 3px solid currentColor;
+  border-radius: 6px;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+.proof-blockers li + li { margin-top: 2px; }
+.decision-buttons { display: flex; align-items: stretch; gap: 16px; font-size: 15px; flex-shrink: 0; }
+.decision-buttons .action { flex: 1; white-space: nowrap; }
 .undo-toast .stamp { color: var(--brand-pine); border: 2px solid currentColor; border-radius: 50%; padding: 4px; animation: stamp 240ms cubic-bezier(.22,1,.36,1); }
 @keyframes stamp {
   from { transform: scale(1.32) rotate(-15deg); opacity: .2; }
@@ -125,6 +150,7 @@ article[data-active=true] { outline: 2px solid var(--brand-sage); }
   @keyframes edge-shimmer { to { background-position: 0% 50%; } }
 }
 @media (min-width: 1200px) {
+  .proof-summary { min-height: 148px; }
   .comparison-timelines { row-gap: 6px; }
   .timeline-side, .changes-panel { padding: 12px 14px; }
   .timeline-side article { padding: 5px 12px; min-height: 56px; line-height: 1.4; }
@@ -138,14 +164,15 @@ article[data-active=true] { outline: 2px solid var(--brand-sage); }
   .proof-summary .metrics > div { min-height: 86px; }
   .timeline-side, .changes-panel { padding: 12px; }
   .before [data-tone="fixed"]::after { width: 40px; }
-  .decision-buttons { font-size: 13px; gap: 6px; }
+  .decision-buttons { font-size: 14px; gap: 12px; }
 }
 @media (max-width: 1023px) {
   .proof-grid { grid-template-columns: minmax(0,1fr); }
   .changes-panel { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; }
-  .changes-panel h2, .decision { grid-column: 1/-1; }
+  .changes-panel h2 { grid-column: 1/-1; }
   .changes-panel figure { margin: 0; align-self: start; }
-  .decision-buttons { gap: 20px; font-size: 15px; }
+  .decision { flex-wrap: wrap; gap: 6px; }
+  .decision-buttons { margin-left: auto; }
 }
 @media (max-width: 639px) {
   main:has(.proof-page) { width: calc(100% - 28px); }
@@ -170,8 +197,9 @@ article[data-active=true] { outline: 2px solid var(--brand-sage); }
   .proof-grid:not([data-pane=changes]) .changes-panel, .before [data-tone="fixed"]::after { display: none; }
   .changes-panel figure { margin: 12px 0; }
   .change-list { max-height: none; }
-  .decision { position: sticky; bottom: 0; background: var(--bg-surface); padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); margin-inline: -12px; box-shadow: 0 -8px 20px -16px var(--ink-secondary); }
-  .decision-buttons { gap: 10px; font-size: 14px; }
+  .decision { padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); margin-inline: -12px; }
+  .decision-buttons { width: 100%; gap: 10px; font-size: 14px; flex-wrap: wrap; }
+  .decision-buttons .action { padding-inline: 10px; white-space: normal; }
   .progress-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .energy-edge li { min-height: 36px; }
   .undo-toast { padding: 8px 5px 8px 12px; gap: 6px; }

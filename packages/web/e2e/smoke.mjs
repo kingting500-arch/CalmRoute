@@ -8,10 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { preview } from 'vite';
 import { openWithTrackerStub } from '../scripts/tracker.mjs';
-import { createApi, date, prompts, source } from './api.mjs';
+import { createApi, date, prompts, recordedProof, source } from './api.mjs';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
-const artifacts = fileURLToPath(new URL('../../../artifacts/batch-b-screenshots/', import.meta.url));
+const artifacts = process.env.CALMROUTE_QA_OUTPUT || fileURLToPath(new URL('../../../artifacts/batch-b-screenshots/', import.meta.url));
 const languages = {
   'zh-CN': ['zh-CN', '简', '让每一程，都留有余地。'],
   'zh-TW': ['zh-HK', '繁', '讓每一程，都留有餘地。'],
@@ -58,6 +58,12 @@ async function exercise(browser, width, height, locale) {
   const title = tag => find('html[lang="' + tag + '"] .landing h1').filter({ hasText: languages[tag][2] }).waitFor();
   const node = id => timeline.locator('[data-node-id="' + id + '"]');
   const contains = (locator, text) => locator.filter({ hasText: text }).first().waitFor();
+  async function metrics(proof, side = 'After') {
+    const figures = await find('.metrics strong').allTextContents();
+    assert.deepEqual(figures.slice(0, 3), [
+      String(proof['score' + side]), proof['commuteMinutes' + side] + (locale === 'en' ? 'm' : '分'), String(proof['blockedCount' + side]),
+    ]);
+  }
   async function check(label, capture = false) {
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -90,10 +96,18 @@ async function exercise(browser, width, height, locale) {
     await title(locale);
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.metrics dd')).opacity) === 1);
     await check('landing', !mobile);
+    const pinned = find('.preview .cities button[aria-pressed=true]');
+    assert.equal(await pinned.textContent(), locale === 'en' ? 'Hangzhou' : '杭州');
+    assert.ok(await pinned.locator('svg').isVisible());
+    await metrics(recordedProof);
     await find('.preview .segments button').first().click();
-    assert.equal(await find('.metrics strong').first().textContent(), '54');
+    await visible('.mini-before time');
+    assert.equal(await find('.mini-after').count(), 0);
+    await metrics(recordedProof, 'Before');
     await find('.preview .segments button').last().click();
-    assert.equal(await find('.metrics strong').first().textContent(), '81');
+    await visible('.mini-after time');
+    assert.equal(await find('.mini-before').count(), 0);
+    await metrics(recordedProof);
     await find('.sample').click();
     await workspace('sample');
     assert.equal(api.calls.filter(key => key.startsWith('POST /trips/from-demo/')).length, 1);
@@ -104,6 +118,9 @@ async function exercise(browser, width, height, locale) {
       [0.42, 0.30, 0.28].forEach((fraction, i) => assert.ok(Math.abs(widths[i] / total - fraction) < 0.015));
     }
     await check('workbench', true);
+    const scoreLabel = mobile ? { 'zh-CN': '从容', 'zh-TW': '從容', en: 'Comfort' }
+      : { 'zh-CN': '从容评分', 'zh-TW': '從容評分', en: 'Comfort Score v2' };
+    assert.ok((await find(mobile ? '.wb-overview' : '.wb-gauge').innerText()).includes(scoreLabel[locale]));
     if (!mobile && locale === 'zh-CN') {
       await page.setViewportSize({ width: 768, height: 1024 });
       const tablet = await find('.wb-grid').evaluate(el => ({
@@ -119,6 +136,11 @@ async function exercise(browser, width, height, locale) {
     await visible('.sketch-coverage[data-coverage=sample]');
     await visible('.route-sketch .sketch-backtrack');
     await visible('.route-sketch .sketch-minutes');
+    if (mobile) {
+      const links = await find('.sketch-links').boundingBox();
+      const dock = await find('.wb-dock').boundingBox();
+      assert.ok(links.y + links.height + 12 <= dock.y, 'Route links must clear the mobile dock');
+    }
     await check('route');
     if (!mobile) {
       await point.hover();
@@ -143,7 +165,16 @@ async function exercise(browser, width, height, locale) {
     await visible('.after time');
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.metrics dd')).opacity) === 1);
     assert.equal(await find('.metrics s').first().textContent(), String(api.proof.scoreBefore));
-    assert.equal(await find('.metrics strong').first().textContent(), String(api.proof.scoreAfter));
+    await metrics(api.proof);
+    const apply = find('.decision .action');
+    if (!mobile) {
+      assert.ok(await apply.isEnabled());
+      assert.ok(await apply.evaluate(button => {
+        const { top, bottom, left, right } = button.getBoundingClientRect();
+        return scrollY === 0 && top >= 0 && bottom <= innerHeight && left >= 0 && right <= innerWidth
+          && button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+      }), 'The desktop apply button must be fully visible and clickable without scrolling');
+    }
     await check('proof', !mobile);
     if (mobile) {
       await find('.pane-switch button').first().click();
@@ -158,12 +189,38 @@ async function exercise(browser, width, height, locale) {
     }
     const boxes = find('.change-list input[type=checkbox]');
     assert.ok(await boxes.count() > 1);
+    assert.deepEqual(await boxes.evaluateAll(items => items.filter(box => box.checked).map(box => box.value)),
+      api.changes.map(item => item.id));
+    assert.equal(new Set(api.changes.map(item => item.nodeId)).size, await boxes.count());
+    // Without the final retime, the reordered day runs past Xixi's closing time.
+    const closing = boxes.nth(api.changes.findIndex(item => item.nodeId === 'sample-5'));
+    await closing.uncheck();
+    await visible('.proof-blockers li');
+    assert.equal(api.preview.valid, false);
+    assert.notEqual(api.preview.proof.scoreAfter, api.proof.scoreAfter);
+    await metrics(api.preview.proof);
+    assert.deepEqual(await find('.proof-blockers li').allTextContents(), api.preview.blockers);
+    assert.ok(await apply.isDisabled());
+    await closing.check();
+    await visible('.decision .action:enabled');
+    await metrics(api.proof);
+    assert.equal(api.changes.at(-1).nodeId, 'sample-6');
     await boxes.last().uncheck();
     await visible('.decision p');
+    await visible('.decision .action:enabled');
+    assert.equal(api.calls.filter(path => path === 'POST /trips/sample/optimize/opt/preview').length, 3);
+    assert.equal(api.preview.valid, true);
+    await metrics(api.preview.proof);
     await check('partial');
-    await find('.decision .action').click();
+    await apply.click();
     await workspace('sample');
     await contains(node('sample-0'), '11:40');
+    await by('day-tab').nth(1).click();
+    await contains(node('sample-6'), '13:38');
+    await by('day-tab').first().click();
+    const toast = await find('.undo-toast').boundingBox();
+    const adjust = await by(mobile ? 'adjust-open' : 'adjust-propose').boundingBox();
+    assert.ok(toast.y + toast.height < adjust.y, 'Undo must not cover the adjustment action');
     await find('.undo-toast .action').click();
     await contains(node('sample-0'), '09:00');
     await find('.undo-toast .action').waitFor({ state: 'detached' });
@@ -197,9 +254,10 @@ async function exercise(browser, width, height, locale) {
     await find('#import-source').fill(source);
     await check('import');
     await find('.import-entry .action').click();
-    await find('.import-date input').fill(date);
+    assert.equal(await find('.import-date input').inputValue(), date);
     assert.equal(await find('.import-review tbody tr').count(), 3);
     assert.equal(await find('.import-lock input:checked').count(), 1);
+    assert.ok(await find('.import-lock input').last().isChecked());
     await check('review');
     await find('.import-review .action').click();
     await workspace('import');
@@ -217,7 +275,10 @@ async function exercise(browser, width, height, locale) {
     await find('.plan-start .action').click();
     await find('.plan-choices button').first().click();
     await find('.planner .entry-panel > .action').click();
-    await find('.plan-field input[name=date]').fill(date);
+    const tentative = find('.plan-field input[name=date]');
+    assert.equal(await tentative.inputValue(), new Date(Date.parse(date) + 86_400_000).toISOString().slice(0, 10));
+    await visible('#plan-tentative-date');
+    await tentative.fill(date);
     await check('plan');
     await find('.plan-field .action').click();
     await workspace('plan');
@@ -267,6 +328,11 @@ async function exercise(browser, width, height, locale) {
     await check('offline reload');
     await context.setOffline(false);
     await visible('.ontrip-synced');
+    assert.equal(await find('.ontrip-synced').evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el.lastChild);
+      return Math.round(range.getBoundingClientRect().left - el.querySelector('svg').getBoundingClientRect().right);
+    }), 6);
     assert.ok(api.calls.includes('POST /trips/plan/adjustments/late/apply'));
     assert.equal(await nextTime(), beforeDelay + 30 * 60000);
     await find('.ontrip-current .ontrip-actions button').first().click();
@@ -294,6 +360,9 @@ async function exercise(browser, width, height, locale) {
     assert.doesNotMatch(await find('.share-page').innerText(), /PRIVATE_NOTE|PRIVATE_RAW/);
     assert.deepEqual(api.calls.slice(publicStart), ['GET /shares/' + api.token]);
     await check('share');
+    assert.equal(await find('.share-fork').innerText(), {
+      'zh-CN': '复制到我的行程', 'zh-TW': '複製到我的行程', en: 'Copy to my trips',
+    }[locale]);
     await find('.share-fork').click();
     await workspace('fork');
     await node('fork-0').waitFor();

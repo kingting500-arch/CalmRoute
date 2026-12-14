@@ -41,11 +41,13 @@ export function AppShell() {
   const { pathname } = useLocation();
   const trips = useTrips();
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
-  useEffect(() => { document.title = 'CalmRoute · ' + t('brand'); }, [t]);
+  const brand = t('brand');
+  const [name, subtitle] = brand.split(' · ');
+  useEffect(() => { document.title = brand; }, [brand]);
   return <>
     <header className="masthead">
-      <Link className="brand" to="/" aria-label={'CalmRoute · ' + t('brand')}>
-        <img src="/compass.svg" alt="" width="33" height="33" />CalmRoute<span> · {t('brand')}</span>
+      <Link className="brand" to="/" aria-label={brand}>
+        <img src="/compass.svg" alt="" width="33" height="33" />{name}{subtitle && <span><i> · </i>{subtitle}</span>}
       </Link>
       <nav className="flex items-center">
         <Link className="my-trips" to="/trips" aria-label={t('trips') + (trips.data ? ' (' + trips.data.length + ')' : '')}>

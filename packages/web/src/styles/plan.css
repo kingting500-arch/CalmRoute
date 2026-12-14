@@ -17,17 +17,22 @@
 .plan-summary ul + button { margin-top: 12px; }
 .plan-field { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
 .plan-field label { flex: 1 1 160px; }
+.plan-tentative { margin-bottom: -8px; font-size: 14px; color: var(--brand-pine); }
 .plan-field input:not([type="checkbox"]), .plan-booking input:not([type="checkbox"]) { margin-block: 6px 0; }
-.plan-booking { margin: 0; padding: 16px; }
-.plan-booking legend { padding: 0 10px; color: var(--brand-pine); font-weight: 600; }
-.plan-booking-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.plan-booking { min-width: 0; margin: 0; padding: 16px; }
+.plan-booking legend { float: left; width: 100%; margin-bottom: 12px; color: var(--brand-pine); font-weight: 600; }
+.plan-booking-grid { clear: both; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .plan-booking label { min-width: 0; font-size: 14px; }
+.plan-select { display: block; position: relative; margin-top: 6px; }
+.plan-select svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 .plan-booking select {
+  appearance: none;
   display: block;
   width: 100%;
   min-height: 44px;
-  margin-top: 6px;
-  padding-inline: 8px;
+  padding-inline: 8px 30px;
+  white-space: nowrap;
+  overflow-wrap: normal;
   border-radius: 12px;
   background: var(--bg-surface);
   box-shadow: var(--recessed);
@@ -47,4 +52,7 @@
   .planner textarea { min-height: 130px; }
   .plan-booking input:not([type="checkbox"]) { padding-inline: 8px; }
   .plan-booking-grid { gap: 10px; }
+}
+@media (max-width: 375px) {
+  .plan-booking-grid { grid-template-columns: minmax(0, 1fr); }
 }

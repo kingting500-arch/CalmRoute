@@ -2,22 +2,20 @@ import { motion, useReducedMotion } from 'framer-motion';
 import type { CalmProof } from '@huaixu/shared';
 import { useLocale } from '../i18n';
 
-type Figures = Pick<CalmProof, 'scoreBefore' | 'scoreAfter' | 'commuteMinutesBefore' | 'commuteMinutesAfter'
-  | 'blockedCountBefore' | 'blockedCountAfter'>;
-
-export function ProofMetrics({ figures, after = true, compact = false }: { figures: Figures | CalmProof; after?: boolean; compact?: boolean }) {
+export function ProofMetrics({ figures, after = true, compact = false }: { figures: CalmProof; after?: boolean; compact?: boolean }) {
   const { t, locale } = useLocale();
   const reduced = useReducedMotion();
   const { scoreBefore, scoreAfter, commuteMinutesBefore: from, commuteMinutesAfter: to,
     blockedCountBefore: blocked, blockedCountAfter: remaining } = figures;
-  const full = !compact && 'backtrackIndexBefore' in figures;
+  const full = !compact;
+  const unit = t('minuteShort');
   const number = (n: number, signed = false) => n.toLocaleString(locale, {
     maximumFractionDigits: 3, signDisplay: signed ? 'exceptZero' : 'auto',
   });
   const diff = to - from;
   const columns = [
     [t(full ? 'scoreFull' : 'score'), scoreBefore, scoreAfter, number(scoreAfter - scoreBefore, true)],
-    [t(full ? 'travelFull' : 'commute'), from + 'm', to + 'm', number(diff, true) + ' ' + t('minute')
+    [t(full ? 'travelFull' : 'commute'), from + unit, to + unit, number(diff, true) + ' ' + t('minute')
       + (from && diff ? ' (' + number(Math.round(diff / from * 100), true) + '%)' : '')],
     [t(full ? 'blockedFull' : 'conflicts'), blocked, remaining, !remaining && blocked
       ? t('cleared') : t('remaining', { n: remaining })],

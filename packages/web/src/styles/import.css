@@ -10,7 +10,11 @@
 .import-review .surface { padding: clamp(14px, 2vw, 24px); }
 .import-source, .import-quote span { padding: 4px 10px; border-radius: 9px; color: var(--brand-sage); background: var(--brand-sage-soft); font-size: var(--text-meta); }
 .import-date { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-weight: 600; }
+.import-date label { display: inline; }
+.import-date span { margin-left: 4px; color: var(--risk-blocking); }
 .import-date input[type="date"] { margin: 0; font-size: 16px; font-weight: 400; }
+.import-date [aria-invalid="true"] { outline: 2px solid var(--risk-blocking); }
+.import-date [role="alert"] { font-size: 14px; font-weight: 500; }
 .import-review table { table-layout: fixed; text-align: left; width: 100%; margin-block: 16px; }
 .import-review th, .import-review td { padding: 13px 6px; vertical-align: top; }
 .import-review th { font-size: var(--text-meta); font-weight: 500; color: var(--ink-secondary); }

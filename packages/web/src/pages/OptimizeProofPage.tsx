@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { CalmProof, TripOptimization, TripSnapshot } from '@huaixu/shared';
+import type { CalmProof, TripOptimization } from '@huaixu/shared';
 import { ArrowLeft, ArrowRight, BadgeCheck, Check, ChevronDown, CloudSun, Leaf, Route, TriangleAlert } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { api, ApiError } from '../lib/api';
@@ -21,27 +21,30 @@ function method(result: TripOptimization, proof: CalmProof, recorded: boolean) {
   return result.progress.some(event => event.stage === 'ai_refining' && event.skipped) ? 'methodSkipped' : 'methodSolver';
 }
 
-function ProofSummary({ result, proof, recorded, calm }: {
+function ProofSummary({ result, proof, recorded, calm, partial, state }: {
   result: TripOptimization; proof: CalmProof; recorded: boolean; calm: boolean;
+  partial: boolean; state: 'ready' | 'checking' | 'failed' | 'invalid';
 }) {
   const { t, locale } = useLocale();
   const [expanded, setExpanded] = useState(true);
+  const checking = state === 'checking';
   const n = proof.blockedCountBefore - proof.blockedCountAfter;
   const minutes = proof.commuteMinutesSaved;
   const ratio = proof.routingCoverageRatio.toLocaleString(locale, { style: 'percent', maximumFractionDigits: 1 });
-  const headline = n > 0 && minutes > 0 ? t(n === 1 ? 'easedOne' : 'eased', { n, minutes }) : t('proof');
-  return <section className="surface proof-summary" aria-live="polite">
+  const headline = state === 'ready' && n > 0 && minutes > 0 ? t(n === 1 ? 'easedOne' : 'eased', { n, minutes }) : t('proof');
+  return <section className="surface proof-summary" aria-live="polite" aria-busy={checking}>
     <div>
       <div className="row">
         <span className="method"><BadgeCheck size={16} />{t(method(result, proof, recorded))}</span>
         <button className="collapse-proof" aria-label={t('proofTitle')} aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}><ChevronDown size={19} /></button>
       </div>
-      {calm ? <h2 className="calm"><Leaf size={21} />{t('calm')}</h2> : <h2>{headline}</h2>}
+      {calm ? <h2 className="calm"><Leaf size={21} />{t('calm')}</h2> : <h2>{checking ? t('rechecking') : headline}</h2>}
       <div className="proof-details">
         {recorded && <p>{t('demoNote')}</p>}
         {calm ? <p>{t('noGain')}</p> :
-          result.locale === locale && result.verifiedReasons.map((reason, i) => <p key={i}>{reason}</p>)}
+          !partial && state === 'ready' && result.locale === locale &&
+            result.verifiedReasons.map((reason, i) => <p key={i}>{reason}</p>)}
         <div className="coverage">
           <span><Route size={15} />{t('coverage', { ratio })}</span>
           <span><CloudSun size={16} />{t('weatherStatus', { state: t('weather_' + proof.weatherCoverage) })}</span>
@@ -49,57 +52,87 @@ function ProofSummary({ result, proof, recorded, calm }: {
         </div>
       </div>
     </div>
-    <ProofMetrics figures={proof} after={!calm} />
+    <ProofMetrics figures={proof} after={!calm && !checking && state !== 'failed'} />
   </section>;
 }
 
-function Proposal({ result, after, readOnly }: {
-  result: TripOptimization; after: TripSnapshot; readOnly: boolean;
+function Proposal({ result, proof, recorded, readOnly }: {
+  result: TripOptimization; proof: CalmProof; recorded: boolean; readOnly: boolean;
 }) {
   const { locale, t } = useLocale();
   const navigate = useNavigate();
   const cache = useQueryClient();
-  const { id, tripId, expectedRevision, appliedOps: ops } = result;
-  const [excluded, setExcluded] = useState<number[]>([]);
+  const { id, tripId, expectedRevision, appliedOps: ops, changes = [], afterSnapshot, status } = result;
+  const calm = result.engineSource === 'no_significant_change' || proof.engineSource === 'no_significant_change' || !ops.length;
+  const ids = changes.map(change => change.id);
+  const [selected, setSelected] = useState(ids);
   const [stale, setStale] = useState(false);
-  const selected = ops.map((_, i) => i).filter(i => !excluded.includes(i));
+  // The mutation observer follows only the latest call, even for A → B → A.
+  const preview = useMutation({
+    mutationFn: (changeIds: string[]) => api.preview(tripId, id, { changeIds, locale }),
+  });
   const apply = useMutation({
-    mutationFn: () => api.apply(tripId, id, { expectedRevision, selectedOpIndices: selected }),
+    mutationFn: () => api.apply(tripId, id, { expectedRevision, changeIds: selected, locale }),
     onSuccess: async ({ optimization, revision }) => {
       await refreshChange(cache, optimization);
       useShell.setState({ undo: { tripId, optId: id, revision, expires: Date.now() + 10_000 } });
       navigate('/trips/' + encodeURIComponent(tripId));
     },
     onError: async error => {
-      if (error instanceof ApiError && error.status === 409) {
+      if (error instanceof ApiError && error.status === 409 && !error.blockers.length) {
         const revision = await refreshConflict(cache, tripId, id, locale);
-        setStale(revision !== expectedRevision);
+        setStale(revision !== undefined && revision !== expectedRevision);
       }
     },
   });
-  function toggle(index: number) {
+  function toggle(changeId: string) {
+    const next = ids.filter(id => id === changeId ? !selected.includes(id) : selected.includes(id));
+    setSelected(next);
     apply.reset();
-    setExcluded(previous => previous.includes(index) ? previous.filter(i => i !== index) : [...previous, index]);
+    preview.mutate(next);
   }
-  const editable = !readOnly && result.status === 'pending' && !stale;
-  const conflict = apply.error instanceof ApiError && apply.error.status === 409;
-  return <ProofComparison before={result.beforeSnapshot} after={after} ops={ops} selected={selected}
-    toggle={editable ? toggle : undefined} busy={apply.isPending}>
-    {stale && <p role="alert">{t('staleTrip')}</p>}
-    {editable && <div className="decision">
-      <div aria-live="polite">
-        <strong>{t('selectedCount', { selected: selected.length, total: ops.length })}</strong>
-        {!!excluded.length && <p>{t('selectionHint')}</p>}
+  const pending = !readOnly && status === 'pending' && !calm && !!afterSnapshot;
+  const editable = pending && changes.length > 0 && !stale;
+  const partial = selected.length !== changes.length;
+  const error = apply.error ?? preview.error;
+  const conflict = error instanceof ApiError && error.status === 409 ? error : undefined;
+  const invalid = preview.data?.valid === false;
+  const state = preview.isPending ? 'checking' : preview.isError ? 'failed' : invalid || conflict ? 'invalid' : 'ready';
+  const blockers = conflict?.blockers ?? preview.data?.blockers ?? [];
+  const message = conflict ? conflict.detail || (!stale && t('conflict'))
+    : error ? t('unavailable') : invalid && !blockers.length && t('conflict');
+  const disabled = !selected.length || state !== 'ready' || apply.isPending;
+  return <>
+    <ProofSummary result={result} proof={preview.data?.proof ?? proof} recorded={recorded} calm={calm}
+      partial={partial} state={state} />
+    {(status === 'applied' || status === 'undone') && <p role="status" className="source">{t(status)}</p>}
+    {!calm && afterSnapshot && <ProofComparison before={result.beforeSnapshot} after={afterSnapshot} ops={ops}
+      changes={changes} selected={selected} toggle={editable ? toggle : undefined} busy={apply.isPending} />}
+    {pending && <div className="surface decision">
+      <div className="decision-status">
+        {editable && <div aria-live="polite">
+          <strong>{t('selectedCount', { selected: selected.length, total: changes.length })}</strong>
+          {preview.isPending ? <p>{t('rechecking')}</p>
+            : partial && state === 'ready' && <p>{t('selectionHint')}</p>}
+        </div>}
+        {(message || blockers.length > 0 || stale || !changes.length) && <div role="alert" className="proof-blockers">
+          {message && <strong>{message}</strong>}
+          {blockers.length > 0 && <ul>{blockers.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+          {stale && <strong>{t('staleTrip')}</strong>}
+          {!changes.length && <strong>{t('renewProof')}</strong>}
+        </div>}
       </div>
-      {apply.isError && <p role="alert">{t(conflict ? 'conflict' : 'unavailable')}</p>}
       <div className="decision-buttons">
-        <Link className="text-button" to={'/trips/' + encodeURIComponent(tripId)}>{t('keep')}</Link>
-        <button className="action" disabled={!selected.length || apply.isPending} onClick={() => apply.mutate()}>
+        <Link className="text-button" to={'/trips/' + encodeURIComponent(tripId)}>{t(editable ? 'keep' : 'open')}</Link>
+        {editable && preview.isError && <button className="text-button" onClick={() => preview.mutate(selected)}>
+          {t('retryPreview')}
+        </button>}
+        {editable && <button className="action" disabled={disabled} onClick={() => apply.mutate()}>
           <Check size={18} />{t(apply.isPending ? 'rechecking' : 'applyChanges')}
-        </button>
+        </button>}
       </div>
     </div>}
-  </ProofComparison>;
+  </>;
 }
 
 export function OptimizeProofPage() {
@@ -115,9 +148,7 @@ export function OptimizeProofPage() {
   if (query.error) return <Missing kind={query.error instanceof ApiError && query.error.status === 404 ? 'notFound' : 'unavailable'} />;
   if (!query.data || !result) return <p role="status">{t('loading')}</p>;
   const { recorded = false, savedAt } = query.data;
-  const { beforeSnapshot, afterSnapshot, status } = result;
-  const calm = result.engineSource === 'no_significant_change' || proof?.engineSource === 'no_significant_change'
-    || !result.appliedOps.length;
+  const { beforeSnapshot } = result;
   const trip = '/trips/' + encodeURIComponent(id);
   return <div className="proof-page">
     <div className="proof-nav">
@@ -126,12 +157,9 @@ export function OptimizeProofPage() {
       <Link className="text-button" to={trip + '/today'}>{t('today')}<ArrowRight size={17} /></Link>
     </div>
     <Source savedAt={savedAt} />
-    {proof ? <>
-      <ProofSummary result={result} proof={proof} recorded={recorded} calm={calm} />
-      {(status === 'applied' || status === 'undone') && <p role="status" className="source">{t(status)}</p>}
-      {!calm && afterSnapshot && <Proposal key={result.id} result={result} after={afterSnapshot}
-        readOnly={recorded || !!savedAt || !online} />}
-    </> : <OptimizationProgress key={result.id} result={result} onDone={query.refetch}
-      offline={!!savedAt || !online || recorded} />}
+    {proof ? <Proposal key={`${result.id}:${result.status}:${locale}`} result={result} proof={proof}
+      recorded={recorded} readOnly={recorded || !!savedAt || !online} />
+      : <OptimizationProgress key={result.id} result={result} onDone={query.refetch}
+        offline={!!savedAt || !online || recorded} />}
   </div>;
 }

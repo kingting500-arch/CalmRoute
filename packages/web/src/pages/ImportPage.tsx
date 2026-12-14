@@ -74,6 +74,7 @@ function Review({ draft, text, onEdit }: { draft: ImportDraft; text: string; onE
   const { t, locale } = useLocale();
   const navigate = useNavigate();
   const cache = useQueryClient();
+  const [dateMissing, setDateMissing] = useState(false);
   const [items, setItems] = useState(() => draft.rows.map((row, id) => ({
     id, row, verified: !!row.quote && text.includes(row.quote) && row.quote.includes(row.title),
   })));
@@ -91,9 +92,15 @@ function Review({ draft, text, onEdit }: { draft: ImportDraft; text: string; onE
   });
   const expired = commit.error instanceof ApiError && commit.error.status === 404;
   const invalid = !items.length || items.some(({ verified, row }) => !verified || row.start >= row.end);
-  return <form className="import-review" onSubmit={event => {
+  return <form className="import-review" noValidate onSubmit={event => {
     event.preventDefault();
-    if (!invalid) commit.mutate(String(new FormData(event.currentTarget).get('date')));
+    const date = event.currentTarget.elements.namedItem('date') as HTMLInputElement;
+    if (!date.value) {
+      setDateMissing(true);
+      date.focus();
+      return;
+    }
+    if (!invalid && event.currentTarget.reportValidity()) commit.mutate(date.value);
   }}>
     <div className="row">
       <h1>{t('importReview')}</h1>
@@ -101,7 +108,14 @@ function Review({ draft, text, onEdit }: { draft: ImportDraft; text: string; onE
     </div>
     <p>{t('review')} {t('importZone')}</p>
     <div className="surface">
-      <label className="import-date">{t('date')}<input name="date" type="date" required disabled={commit.isPending} /></label>
+      <div className="import-date">
+        <div><label htmlFor="import-date">{t('date')}</label><span aria-hidden="true">*</span></div>
+        <input id="import-date" name="date" type="date" required disabled={commit.isPending}
+          defaultValue={draft.suggestedStartDate} aria-invalid={dateMissing}
+          aria-describedby={dateMissing ? 'import-date-error' : undefined}
+          onChange={event => setDateMissing(!event.currentTarget.value)} />
+        {dateMissing && <p id="import-date-error" role="alert">{t('importDateRequired')}</p>}
+      </div>
       {items.length ? <table aria-label={t('importReview')}>
         <thead><tr>
           {['importDay', 'stop', 'importType', 'startTime', 'endTime', 'importMap', 'fixed'].map(key =>
@@ -139,7 +153,7 @@ interface RowProps {
 function DraftRow({ row, original, verified, busy, remove, update }: RowProps) {
   const { t } = useLocale();
   const low = !hasMapMatch(row, original) || original.confidence === 'low';
-  const estimated = original.timeEstimated && (row.start === original.start || row.end === original.end);
+  const estimated = original.timeEstimated && row.start === original.start;
   const badOrder = row.end.length === 5 && row.start >= row.end;
   return <tr>
     <td><label><span>{t('importDay')}</span>

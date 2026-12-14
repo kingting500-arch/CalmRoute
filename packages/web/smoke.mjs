@@ -16,6 +16,7 @@ try {
     await checkUI(browser, origin);
     const context = await browser.newContext();
     const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-14T09:15:00+08:00'));
     const failures = [];
     page.on('console', msg => { if (msg.type() === 'error') failures.push(msg.text()); });
     page.on('pageerror', error => failures.push(String(error)));

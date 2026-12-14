@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { OptimizeOp, TripNode, TripSnapshot } from '@huaixu/shared';
+import type { OptimizationChange, OptimizeOp, TripNode, TripSnapshot } from '@huaixu/shared';
 import { Armchair, Clock3, LockKeyhole, TriangleAlert } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { isFixed } from '../lib/offline';
@@ -106,14 +106,32 @@ function ComparisonTimelines({ before, after, active, highlight }: {
 }
 
 interface Changes {
-  ops: OptimizeOp[];
-  selected: number[];
-  toggle?: (index: number) => void;
+  changes: OptimizationChange[];
+  selected: string[];
+  toggle?: (id: string) => void;
   busy: boolean;
 }
 
-function ChangeList({ before, after, ops, selected, busy, toggle, highlight }: Changes & {
-  before: TripSnapshot; after: TripSnapshot; highlight: (id?: string) => void;
+function ChangeList({ changes, selected, busy, toggle, highlight }: Changes & { highlight: (id?: string) => void }) {
+  const { t } = useLocale();
+  return <ol className="change-list">
+    {changes.map(({ id, type, nodeId, description }) => {
+      const label = type === 'reorder' ? 'op_move' : type === 'insert_rest' ? 'restSlot' : 'op_' + type;
+      const content = <span><b>{t(label)}</b> {description}</span>;
+      return <li key={id} onMouseEnter={() => highlight(nodeId)} onMouseLeave={() => highlight()}>
+        {toggle ? <label>
+          <input type="checkbox" value={id} checked={selected.includes(id)} disabled={busy}
+            onFocus={() => highlight(nodeId)} onBlur={() => highlight()} onChange={() => toggle(id)} />
+          {content}
+        </label> : content}
+      </li>;
+    })}
+  </ol>;
+}
+
+// Bundled recordings predate per-stop change IDs. Their replay log is read-only.
+function RecordedChanges({ before, after, ops, highlight }: {
+  before: TripSnapshot; after: TripSnapshot; ops: OptimizeOp[]; highlight: (id?: string) => void;
 }) {
   const { t } = useLocale();
   const { clock, label } = useTimes(before);
@@ -140,20 +158,15 @@ function ChangeList({ before, after, ops, selected, busy, toggle, highlight }: C
     {ops.map((op, index) => {
       const id = op.type === 'insert' ? op.node.id : op.type !== 'set_pace' ? op.nodeId : undefined;
       const title = op.type === 'insert' ? op.node.title : id && place(id);
-      const content = <span><b>{t(sameWindow(op) ? 'keepSlot' : 'op_' + op.type)}</b> {title}<small>{describe(op)}</small></span>;
       return <li key={index} onMouseEnter={() => highlight(id)} onMouseLeave={() => highlight()}>
-        {toggle ? <label>
-          <input type="checkbox" checked={selected.includes(index)} disabled={busy}
-            onFocus={() => highlight(id)} onBlur={() => highlight()} onChange={() => toggle(index)} />
-          {content}
-        </label> : content}
+        <span><b>{t(sameWindow(op) ? 'keepSlot' : 'op_' + op.type)}</b> {title}<small>{describe(op)}</small></span>
       </li>;
     })}
   </ol>;
 }
 
-export function ProofComparison({ before, after, children, ...changes }: Changes & {
-  before: TripSnapshot; after: TripSnapshot; children: React.ReactNode;
+export function ProofComparison({ before, after, ops, ...selection }: Changes & {
+  before: TripSnapshot; after: TripSnapshot; ops: OptimizeOp[];
 }) {
   const { t } = useLocale();
   const [pane, setPane] = useState<Pane>('after');
@@ -164,18 +177,18 @@ export function ProofComparison({ before, after, children, ...changes }: Changes
         onClick={event => {
           setPane(key);
           event.currentTarget.parentElement?.scrollIntoView?.({ block: 'start' });
-        }}>{key === 'changes' ? t(key) : key === 'before' ? 'Before' : 'After'}</button>)}
+        }}>{t(key)}</button>)}
     </div>
     <ComparisonTimelines before={before} after={after} active={active} highlight={highlight} />
     <aside className="surface changes-panel">
-      <h2>{t('overlayAndChanges')}<small>{t('proofCount', { n: changes.ops.length })}</small></h2>
+      <h2>{t('overlayAndChanges')}<small>{t('proofCount', { n: selection.changes.length || ops.length })}</small></h2>
       <figure>
         <figcaption><span>{t('before')}</span><span>{t('after')}</span></figcaption>
         <RouteOverlaySvg before={before.nodes} after={after.nodes} timeZone={before.timeZone}
           activeId={active} onActive={highlight} />
       </figure>
-      <ChangeList before={before} after={after} highlight={highlight} {...changes} />
-      {children}
+      {selection.changes.length ? <ChangeList highlight={highlight} {...selection} />
+        : <RecordedChanges before={before} after={after} ops={ops} highlight={highlight} />}
     </aside>
   </div>;
 }

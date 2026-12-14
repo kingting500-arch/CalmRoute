@@ -8,17 +8,22 @@
 .preview .metrics dd { white-space: normal; }
 .proof-numbers dd.delta { font-size: var(--text-meta); font-weight: 600; white-space: normal; }
 .proof-numbers > div { display: flex; flex-direction: column; justify-content: center; min-height: 105px; }
-.mini-schedules { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
 .preview h3 { font-size: var(--text-body); font-weight: 600; }
-.mini-schedules section { border-radius: 14px; padding: 14px; background: var(--bg-muted); transition: background-color 220ms ease; }
-.mini-schedules .mini-before[data-active=true] { background: var(--risk-blocking-bg); }
-.mini-schedules .mini-after[data-active=true] { background: var(--brand-sage-soft); }
+.mini-schedules section { border-radius: 14px; padding: 12px 16px; }
+.mini-before { background: var(--risk-blocking-bg); }
+.mini-after { background: var(--brand-sage-soft); }
 .mini-before h3 { color: var(--risk-blocking); }
 .mini-after h3 { color: var(--brand-pine); }
-.mini-schedules section div { display: flex; align-items: center; gap: 6px; padding-block: 8px; font-size: 14px; }
-.mini-schedules section div + div { border-top: 1px dashed rgb(31 78 67 / 16%); }
-.mini-schedules span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mini-schedules time { color: var(--ink-secondary); margin-right: 4px; font-size: var(--text-meta); }
+.mini-stop { display: flex; align-items: baseline; gap: 10px; padding-block: 5px; line-height: 1.45; font-size: 14px; }
+.mini-stop + .mini-stop { border-top: 1px dashed rgb(31 78 67 / 16%); }
+.mini-day, .mini-stop time { flex: none; font-size: var(--text-meta); white-space: nowrap; }
+.mini-day { font-weight: 600; color: var(--brand-pine); }
+.mini-stop time { color: var(--ink-secondary); }
+.mini-name { flex: 1; min-width: 0; text-wrap: pretty; }
+.mini-name svg { display: inline; vertical-align: -1px; margin-inline-start: 5px; }
+.mini-stop small { max-width: 36%; text-align: right; color: var(--risk-blocking); font-weight: 600; font-size: 12px; }
+.preview-route .route-overlay[data-focus="before"] .route-original { stroke: var(--risk-blocking); stroke-width: 2.5; }
+.preview-route .route-overlay[data-focus="before"] .route-marker circle { fill: var(--risk-blocking); }
 .preview-route { display: grid; grid-template-columns: 39% 1fr; align-items: center; gap: 18px; padding: 14px; background: var(--bg-muted); border-radius: 14px; margin-top: 18px; }
 .preview-route p { font-size: 14px; margin-top: 3px; }
 .preview .cities { border: none; gap: 8px; }
@@ -28,20 +33,24 @@
   .landing .metrics { grid-template-columns: 1fr 1.3fr 1fr; }
   .preview .proof-numbers dd.delta { font-size: 13px; }
   .preview .mini-schedules section { padding: 10px; }
-  .mini-schedules { gap: 8px; }
 }
 @media (max-width: 959px) {
   .landing .watercolor { height: clamp(140px, 34vw, 210px); }
 }
 @media (max-width: 639px) {
+  .landing .entries { grid-template-columns: 1fr; }
   .landing .intro > p, .landing .entries p { text-wrap: pretty; }
   .more-demos { font-size: var(--text-meta); gap: 0 12px; margin-top: 4px; }
   .preview .cities { gap: 4px; font-size: var(--text-meta); }
   .preview-head { gap: 8px; }
   .preview-head h2 { font-size: 15px; flex: 1; }
   .preview-route { padding: 12px; gap: 12px; }
-  .preview-route p, .mini-schedules section div { font-size: var(--text-meta); }
-  .mini-schedules time { margin: 0; }
+  .preview-route p, .mini-stop { font-size: var(--text-meta); }
+  .mini-stop { gap: 7px; }
+  .mini-before .mini-stop { display: grid; grid-template-columns: auto 1fr; row-gap: 2px; }
+  .mini-before .mini-stop:has(.mini-day) { grid-template-columns: auto auto 1fr; }
+  .mini-before .mini-name, .mini-before small { grid-column: -2; }
+  .mini-before small { text-align: left; max-width: none; }
   .mini-schedules h3 { font-size: 14px; }
   .landing .metrics { grid-template-columns: 1fr 1.35fr 1fr; }
   .preview .proof-numbers dd { font-size: 18px; }
@@ -51,6 +60,5 @@
 }
 @media (max-width: 380px) {
   .more-demos span { display: none; }
-  .mini-schedules { grid-template-columns: minmax(0, 1fr); }
-  .mini-schedules [data-active=false] { display: none; }
+  .preview .metrics s { display: inline; }
 }

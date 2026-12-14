@@ -34,7 +34,6 @@ main:has(.workbench) {
 .wb-secondary:hover { border-color: var(--brand-sage); }
 @media (min-width: 1024px) {
   #root:has(.workbench) .masthead { width: min(calc(100% - 48px), 1360px); border-bottom: 1px solid var(--border-hairline); }
-  #root:has(.workbench) .brand span { display: none; }
   #root:has(.workbench) .my-trips span { display: none; }
   #root:has(.workbench) .my-trips svg { display: inline; }
   #root:has(.workbench) .masthead nav { gap: 10px; }
@@ -49,6 +48,7 @@ main:has(.workbench) {
     pointer-events: none;
   }
   .wb-head > * { pointer-events: auto; }
+  .wb-head:lang(zh) { padding-left: 300px; }
   .wb-title { border-left: var(--hairline); padding-left: 18px; }
 }
 .wb-grid {
@@ -231,7 +231,7 @@ main:has(.workbench) {
 @media (max-width: 639px) {
   main:has(.workbench) { margin-top: 2px; }
   #root:has(.workbench) footer { margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
-  #root:has(.workbench) > .banner { bottom: calc(80px + env(safe-area-inset-bottom)); }
+  #root:has(.workbench) > .banner:not(.undo-toast) { bottom: calc(80px + env(safe-area-inset-bottom)); }
   .wb-title { display: block; }
   .wb-title h1 { font-size: 16px; }
   .wb-title span { display: block; font-size: var(--text-meta); }
@@ -249,6 +249,11 @@ main:has(.workbench) {
   .wb-grid:not([data-panel=radar]) .wb-right, .wb-grid[data-panel=radar] .wb-left { display: none; }
   .wb-grid[data-panel=route] .wb-left { padding: 0; border: 0; background: none; box-shadow: none; }
   .wb-grid[data-panel=route] .wb-days { border: none; }
+  .wb-grid[data-panel=route] { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
+  .wb-map { overflow: visible; }
+  .wb-map .sketch-cover { display: none; }
+  .wb-map .sketch-paper { padding: 8px; }
+  .wb-map .sketch-links a { scroll-margin-bottom: calc(84px + env(safe-area-inset-bottom)); }
   .wb-days button { padding-inline: 8px; font-size: var(--text-meta); }
   .wb-scroll { overflow: visible; padding-right: 0; margin-right: 0; }
   .wb-timeline { padding-top: 10px; }

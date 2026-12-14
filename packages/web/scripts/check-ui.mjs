@@ -11,6 +11,7 @@ export async function checkUI(browser, origin, capture = async () => {}) {
     const context = await browser.newContext({ viewport: { width, height }, locale: 'zh-HK', serviceWorkers: 'block' });
     try {
       const page = await context.newPage();
+      await page.clock.setFixedTime(new Date(hangzhou.beforeSnapshot.nodes[0].startTime));
       page.setDefaultTimeout(6000);
       const errors = [];
       const calls = [];
@@ -59,6 +60,14 @@ export async function checkUI(browser, origin, capture = async () => {}) {
         await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.metrics dd')).opacity) === 1);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
         assert.equal(await page.locator('.masthead').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+        assert.equal(await page.locator('.brand').textContent(), {
+          'zh-CN': 'CalmRoute · 槐序行澜', 'zh-TW': 'CalmRoute · 槐序行瀾', en: 'CalmRoute',
+        }[tag]);
+        if (width < 640) {
+          const [plan, sample] = await page.locator('.entries .tile').evaluateAll(tiles =>
+            tiles.map(tile => tile.getBoundingClientRect().toJSON()));
+          assert.ok(plan.left === sample.left && plan.width === sample.width && plan.bottom < sample.top);
+        }
         assert.ok(await page.locator('.masthead').evaluate(el =>
           el.querySelector('nav').getBoundingClientRect().left - el.querySelector('.brand').getBoundingClientRect().right >= 8));
         assert.equal(await page.locator('.metrics').evaluate(el => getComputedStyle(el).fontVariantNumeric), 'tabular-nums');
@@ -66,9 +75,12 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       }
       await page.reload();
       await page.locator('html[lang="en"] h1').waitFor();
-      assert.equal(await page.locator('.metrics strong').first().textContent(), '81');
+      assert.equal(await page.locator('.cities button[aria-pressed=true]').innerText(), 'Hangzhou');
+      assert.equal(await page.locator('.metrics strong').first().textContent(), String(hangzhou.proof.scoreAfter));
       await page.getByRole('button', { name: 'Before', exact: true }).click();
-      assert.equal(await page.locator('.metrics strong').first().textContent(), '54');
+      assert.equal(await page.locator('.metrics strong').first().textContent(), String(hangzhou.proof.scoreBefore));
+      assert.equal(await page.locator('.mini-before small').first().isVisible(), true);
+      assert.equal(await page.locator('.mini-after').count(), 0);
       await page.locator('.cities button').first().click();
       await page.getByRole('button', { name: 'Before', exact: true }).click();
       assert.equal(await page.locator('.metrics strong').first().textContent(), String(hangzhou.proof.scoreBefore));
@@ -77,6 +89,8 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       for (const [i, data] of Object.values(recordings).entries()) {
         await page.locator('.cities button').nth(i).click();
         assert.equal(await page.locator('.metrics strong').first().textContent(), String(data.proof.scoreAfter));
+        assert.doesNotMatch(await page.locator('.preview').textContent(), /\p{Script=Han}/u);
+        assert.ok(await page.locator('.mini-name').evaluateAll(names => names.every(el => el.scrollWidth <= el.clientWidth + 1)));
       }
       await page.locator('.cities button').first().click();
       await page.evaluate(() => window.dispatchEvent(new Event('beforeinstallprompt', { cancelable: true })));
@@ -96,6 +110,11 @@ export async function checkUI(browser, origin, capture = async () => {}) {
       await page.getByRole('button', { name: 'Reset times' }).click();
       await page.locator('.ontrip-pending').waitFor({ state: 'hidden' });
       assert.deepEqual(await times(), before);
+      await page.getByRole('button', { name: '简', exact: true }).click();
+      await page.goto(origin + '/trips/sample/today');
+      await page.getByRole('button', { name: '我迟到了 30 分钟' }).waitFor();
+      assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+      await page.getByRole('button', { name: 'EN', exact: true }).click();
       await page.goto(origin + '/trips/sample');
       await page.locator('time').first().waitFor();
       const workbenchTimes = await times();

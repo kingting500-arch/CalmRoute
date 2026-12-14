@@ -1,11 +1,10 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, ArrowUpRight, LockKeyhole, MapPin } from 'lucide-react';
-import { type DemoSlug, type TripSnapshot } from '@huaixu/shared';
+import { dayKey, type DemoSlug, type TripSnapshot } from '@huaixu/shared';
 import { useLocale } from '../i18n';
-import { getDemoSummaries, getRecordedDemo } from '../lib/demo-bundle';
-import { api } from '../lib/api';
+import { getDemoPreview, getDemoSummaries } from '../lib/demo-bundle';
 import { useShell } from '../lib/pwa';
 import { openDemo } from '../lib/travel';
 import { isFixed } from '../lib/offline';
@@ -16,11 +15,6 @@ import hero from '../assets/v2/home-hero.jpg';
 import small from '../assets/v2/home-hero-420.webp';
 import '../styles/landing.css';
 
-// The art-directed example is separate from the versioned, solver-verified recordings.
-const illustration = {
-  scoreBefore: 54, scoreAfter: 81, commuteMinutesBefore: 232, commuteMinutesAfter: 158,
-  blockedCountBefore: 3, blockedCountAfter: 0,
-};
 const hangzhou = 'hangzhou-2d-messy';
 
 export function TryDemoPage() {
@@ -30,9 +24,10 @@ export function TryDemoPage() {
   const { t, locale } = useLocale();
   const cache = useQueryClient();
   const demo = getDemoSummaries(locale).find(item => item.slug === slug);
-  // A single user navigation creates one clone, even under StrictMode.
+  const online = useShell(state => state.online);
+  // Reuse the same IDs across both entry links. Never restore the clone over later edits.
   const open = useQuery({
-    queryKey: ['try', slug, workbench], enabled: !!demo, staleTime: Infinity, gcTime: 0,
+    queryKey: ['try', slug, online], enabled: !!demo, staleTime: Infinity, gcTime: 5 * 60_000,
     retry: false, refetchOnReconnect: false,
     queryFn: async () => {
       const { trip, optimization } = await openDemo(demo!.slug, locale);
@@ -40,68 +35,72 @@ export function TryDemoPage() {
       if (!recorded) void cache.invalidateQueries({ queryKey: ['trips'] });
       cache.setQueryData(['trip', trip.id, locale], { value: trip, recorded });
       cache.setQueryData(['proof', trip.id, optimization.id, locale], { value: optimization, recorded });
-      return '/trips/' + trip.id + (workbench ? '' : '/optimize/' + optimization.id);
+      return { tripId: trip.id, optId: optimization.id };
     },
   });
   if (!demo || open.error) return <Missing kind={demo ? 'unavailable' : 'notFound'} />;
-  return open.data ? <Navigate to={open.data} replace /> : <p role="status">{t('loading')}</p>;
+  if (!open.data) return <p role="status">{t('loading')}</p>;
+  const path = '/trips/' + open.data.tripId + (workbench ? '' : '/optimize/' + open.data.optId);
+  return <Navigate to={path} replace />;
 }
 
-function MiniSchedule({ snapshot, after, active }: { snapshot: TripSnapshot; after: boolean; active: boolean }) {
+function MiniSchedule({ snapshot, risks }: { snapshot: TripSnapshot; risks?: Map<string, string> }) {
   const { t, locale } = useLocale();
   const clock = new Intl.DateTimeFormat(locale, { timeZone: snapshot.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const stops = snapshot.nodes;
-  const selected = stops.length > 4 ? [...stops.slice(0, 3), stops[stops.length - 1]] : stops;
-  return <section className={after ? 'mini-after' : 'mini-before'} data-active={active}>
-    <h3>{t(after ? 'afterTitle' : 'beforeTitle')}</h3>
-    {selected.map(node => <div key={node.id}>
-      <time dateTime={node.startTime}>{clock.format(Date.parse(node.startTime))}</time>
-      {isFixed(node) && <LockKeyhole size={13} aria-label={t('fixed')} />}
-      <span title={node.title}>{node.title}</span>
-    </div>)}
+  const multiDay = snapshot.startDate !== snapshot.endDate;
+  return <section className={risks ? 'mini-before' : 'mini-after'}>
+    <h3>{t(risks ? 'beforeTitle' : 'afterTitle')}</h3>
+    {snapshot.nodes.map(node => {
+      const date = dayKey(node.startTime, snapshot.timeZone);
+      const n = 1 + (Date.parse(date) - Date.parse(snapshot.startDate)) / 86400000;
+      const risk = risks?.get(node.id);
+      return <div className="mini-stop" key={node.id}>
+        {multiDay && <span className="mini-day">{t('demoDay', { n })}</span>}
+        <time dateTime={node.startTime}>{clock.format(Date.parse(node.startTime))}</time>
+        <span className="mini-name">{node.title}{isFixed(node) && <LockKeyhole size={13} aria-label={t('fixed')} />}</span>
+        {risk && <small>{t(risk)}</small>}
+      </div>;
+    })}
   </section>;
 }
 
 function Preview() {
   const { t, locale } = useLocale();
-  const [slug, select] = useState<DemoSlug>();
+  const [slug, select] = useState<DemoSlug>(hangzhou);
   const [after, compare] = useState(true);
   const demos = getDemoSummaries(locale);
-  const { optimization } = getRecordedDemo(slug ?? hangzhou, locale);
-  const { beforeSnapshot: before, afterSnapshot: revised, proof } = optimization;
-  const city = t((slug ?? hangzhou).split('-')[0]);
+  const { before, after: revised, proof, risks } = useMemo(() => getDemoPreview(slug, locale), [slug, locale]);
+  const demo = demos.find(item => item.slug === slug)!;
   return <section className="preview surface" aria-label={t('proof')}>
     <div className="row preview-head">
-      <h2>{slug ? t('recordedPreview', { city }) : t('illustration')}</h2>
+      <h2>{t('recordedPreview', { city: demo.destination })}</h2>
       <Switch after={after} onChange={compare} />
     </div>
-    <ProofMetrics compact figures={slug ? proof! : illustration} after={after} />
+    <ProofMetrics compact figures={proof} after={after} />
     <div className="mini-schedules">
-      <MiniSchedule snapshot={before} after={false} active={!after} />
-      <MiniSchedule snapshot={revised!} after active={after} />
+      <MiniSchedule snapshot={after ? revised : before} risks={after ? undefined : risks} />
     </div>
     <div className="preview-route">
-      <RouteOverlaySvg compact before={before.nodes} after={revised!.nodes} focus={after ? 'after' : 'before'} />
-      <div><h3>{t('routeSketch')}</h3><p>{t('routeHint')}</p></div>
+      <RouteOverlaySvg compact before={before.nodes} after={after ? revised.nodes : undefined}
+        timeZone={before.timeZone} focus={after ? 'after' : 'before'} />
+      <div><h3>{t('routeSketch')}</h3><p>{t(after ? 'routeHint' : 'routeOriginal')}</p></div>
     </div>
     <div className="cities" role="group" aria-label={t('choose')}>
       {demos.map(item => <button key={item.slug} aria-pressed={item.slug === slug} onClick={() => select(item.slug)}>
-        {item.slug === slug && <MapPin size={16} />}{t(item.slug.split('-')[0])}
+        {item.slug === slug && <MapPin size={16} />}{item.destination}
       </button>)}
-      <Link className="text-button" to={'/try/' + (slug ?? hangzhou)}>{t('view')}<ArrowUpRight size={16} /></Link>
+      <Link className="text-button" to={'/try/' + slug}>{t('view')}<ArrowUpRight size={16} /></Link>
     </div>
-    <p className="preview-foot">{slug ? t('demoNote') : t('previewNote')}</p>
+    <p className="preview-foot">{t('recordedScores')}</p>
   </section>;
 }
 
 export function LandingPage() {
   const { t, locale } = useLocale();
-  const online = useShell(state => state.online);
-  const summaries = useQuery({ queryKey: ['demos', locale], queryFn: api.demos, enabled: online, staleTime: 300_000 });
-  const description = summaries.data?.find(item => item.slug === hangzhou)?.description;
+  const sample = getDemoSummaries(locale).find(item => item.slug === hangzhou)!;
   return <div className="landing">
     <section className="intro">
-      <h1>{t('hero')}{locale !== 'en' && <span lang="en">Make room for the trip.</span>}</h1>
+      <h1>{t('hero')}</h1>
       <p>{t('intro')}</p>
       <img className="watercolor" src={hero} alt="" srcSet={small + ' 420w, ' + hero + ' 700w'}
         sizes="(max-width: 640px) 94vw, 650px" width="700" height="360" />
@@ -115,7 +114,7 @@ export function LandingPage() {
           <strong>{t('next')} <ArrowRight size={18} /></strong>
         </Link>
         <Link className="tile sample surface" to={'/try/' + hangzhou + '?view=workbench'}>
-          <h2>{t('demoHangzhou')}</h2><p>{description || t('demoChallenge')}</p>
+          <h2>{t('demoHangzhou')}</h2><p>{sample.description}</p>
           <strong>{t('open')}<ArrowRight size={18} /></strong>
         </Link>
       </div>

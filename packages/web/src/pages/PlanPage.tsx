@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, ArrowUpLeft, CalendarDays, Check, Feather, LockKeyhole, Plus, X } from 'lucide-react';
-import type { PlanDraft, PlanningJobView, PlanningProfile, PlanningQuestion, PlanningSessionView } from '@huaixu/shared';
+import { ArrowRight, ArrowUpLeft, CalendarDays, Check, ChevronDown, Feather, LockKeyhole, Plus, X } from 'lucide-react';
+import { dayKey, type PlanDraft, type PlanningJobView, type PlanningProfile, type PlanningQuestion, type PlanningSessionView } from '@huaixu/shared';
 import { useLocale } from '../i18n';
 import { api, ApiError } from '../lib/api';
 import lake from '../assets/v2/thumb-lake.jpg';
@@ -113,14 +113,20 @@ function Bookings({ profile, send, busy }: StepProps) {
     {ids.map((id, index) => <fieldset className="plan-booking" key={id} disabled={busy}>
       <legend>{t('planBooking')} {index + 1}</legend>
       <div className="plan-booking-grid">
-        <label>{t('planDay')}<select name={'day' + id}>
-          {Array.from({ length: profile.days ?? 1 }, (_, i) => <option key={i} value={i + 1}>{t('day', { n: i + 1 })}</option>)}
-        </select></label>
-        <label>{t('planKind')}<select name={'kind' + id}>
-          <option value="activity">{t('planActivity')}</option>
-          <option value="arrival">{t('planArrival')}</option>
-          <option value="departure">{t('planDeparture')}</option>
-        </select></label>
+        <label>{t('planDay')}<span className="plan-select">
+          <select name={'day' + id}>
+            {Array.from({ length: profile.days ?? 1 }, (_, i) => <option key={i} value={i + 1}>{t('day', { n: i + 1 })}</option>)}
+          </select>
+          <ChevronDown size={16} aria-hidden="true" />
+        </span></label>
+        <label>{t('planKind')}<span className="plan-select">
+          <select name={'kind' + id}>
+            <option value="activity">{t('planActivity')}</option>
+            <option value="arrival">{t('planArrival')}</option>
+            <option value="departure">{t('planDeparture')}</option>
+          </select>
+          <ChevronDown size={16} aria-hidden="true" />
+        </span></label>
         <label>{t('planBooking')}<input required name={'title' + id} maxLength={60} /></label>
         <label>{t('stop')}<input required name={'location' + id} maxLength={120} /></label>
         <label>{t('startTime')}<input required type="time" name={'start' + id} /></label>
@@ -175,6 +181,9 @@ function FollowUp({ question, profile, send, busy }: StepProps & { question: Pla
 
 function Draft({ draft, profile, send, busy }: StepProps & { draft: PlanDraft }) {
   const { t } = useLocale();
+  const [initialDate] = useState(() => profile.startDate ?? dayKey(new Date(Date.now() + 86_400_000).toISOString(), draft.timeZone));
+  const [date, setDate] = useState(initialDate);
+  const tentative = !profile.startDate && date === initialDate;
   const basic = draft.quality === 'basic' || draft.planningMethod === 'fallback';
   const city = cityKeys.get(draft.destination);
   return <>
@@ -193,11 +202,13 @@ function Draft({ draft, profile, send, busy }: StepProps & { draft: PlanDraft })
       })}</ol>
     </section>)}
     <p className="plan-note">{t('planCheck')}</p>
+    {tentative && <p id="plan-tentative-date" className="plan-tentative">{t('planTentativeDate')}</p>}
     <form className="plan-field" onSubmit={event => {
       event.preventDefault();
-      send(String(new FormData(event.currentTarget).get('date')));
+      send(date);
     }}>
-      <label>{t('date')}<input type="date" name="date" required defaultValue={profile.startDate ?? ''} disabled={busy} /></label>
+      <label>{t('date')}<input type="date" name="date" required value={date} disabled={busy}
+        aria-describedby={tentative ? 'plan-tentative-date' : undefined} onChange={event => setDate(event.target.value)} /></label>
       <button className="action" disabled={busy}><Check size={17} />{t('create')}</button>
     </form>
   </>;
@@ -223,7 +234,7 @@ export function PlanPage() {
             placeholder={t('prompt')} onChange={event => setPrompt(event.target.value)} />
           <button className="action" disabled={busy || !prompt.trim()}>{t('next')}<ArrowRight size={17} /></button>
         </form> : active ? null : session.draft ? (
-          <Draft draft={session.draft} profile={session.profile} send={send} busy={busy} />
+          <Draft key={session.draftVersion} draft={session.draft} profile={session.profile} send={send} busy={busy} />
         ) : question && question.id !== 'confirm' ? (
           <FollowUp key={question.id} question={question} profile={session.profile} send={send} busy={busy} />
         ) : <>

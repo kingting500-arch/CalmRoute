@@ -49,6 +49,7 @@
 .sketch-caption svg { margin-left: auto; color: var(--ink-secondary); }
 .sketch-canvas {
   position: relative;
+  box-sizing: content-box;
   display: grid;
   place-items: center;
   flex: 1 0 255px;

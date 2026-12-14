@@ -26,6 +26,35 @@ interface Props {
 type Point = { x: number; y: number };
 type Box = Point & { w: number; h: number };
 
+const lineHeight = 18;
+
+// Estimate the 13px semibold glyphs conservatively, including the halo. Keep
+// parenthesized branch names on their own line instead of dropping them.
+function placeName(title: string, width: number) {
+  const lines: string[] = [];
+  const limit = Math.min(126, width - 24);
+  let line = '', length = 0, longest = 0;
+  const measure = (text: string) => [...text].reduce((sum, char) =>
+    sum + (/[a-z0-9 ]/.test(char) && !/[mw]/.test(char) ? 9 : 14), 0);
+  function append(text: string) {
+    const advance = measure(text);
+    if (line && (length + advance > limit || /[（(]/.test(text))) {
+      lines.push(line);
+      line = '';
+      length = 0;
+    }
+    line += text;
+    length += advance;
+    longest = Math.max(longest, length);
+  }
+  for (const part of title.trim().match(/[a-zA-Z0-9’'-]+|./gu) ?? []) {
+    if (measure(part) <= limit) append(part);
+    else for (const char of part) append(char);
+  }
+  lines.push(line);
+  return { lines, w: longest / 2 + 4, h: lines.length * lineHeight / 2 + 3 };
+}
+
 // Keep true GCJ-02 vertices in place. If two numbered markers would overlap,
 // move only their labels and connect them back to their projected location.
 function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: number, height: number) {
@@ -38,32 +67,9 @@ function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: n
   const lat = located.length ? located.map(p => p.latitude) : [0];
   const cx = (Math.min(...lng) + Math.max(...lng)) / 2, cy = (Math.min(...lat) + Math.max(...lat)) / 2;
   const correction = Math.cos(cy * Math.PI / 180);
-  const scale = Math.min(
-    (width - 92) / Math.max(1e-8, (Math.max(...lng) - Math.min(...lng)) * correction),
-    (height - 104) / Math.max(1e-8, Math.max(...lat) - Math.min(...lat)),
-  );
-  const occupied: Box[] = [];
-  function fits({ x, y, w, h }: Box) {
-    return x >= 6 + w && x <= width - 6 - w && y >= 6 + h && y <= height - 6 - h
-      && occupied.every(b => Math.abs(x - b.x) >= w + b.w || Math.abs(y - b.y) >= h + b.h);
-  }
-  function place(origin: Point, w: number, h: number) {
-    const box = { ...origin, w, h };
-    for (let ring = 0; ring <= 6; ring++) {
-      for (let i = 0; i < Math.max(1, ring * 8); i++) {
-        const angle = i * Math.PI / (4 * (ring || 1)) - Math.PI / 2;
-        const x = origin.x + ring * w * 2 * Math.cos(angle);
-        const y = origin.y + ring * h * 2 * Math.sin(angle);
-        if (fits({ x, y, w, h })) {
-          Object.assign(box, { x, y });
-          occupied.push(box);
-          return box;
-        }
-      }
-    }
-    return box;
-  }
-  const points = ordered.flatMap((node, index) => {
+  const spanX = (Math.max(...lng) - Math.min(...lng)) * correction, spanY = Math.max(...lat) - Math.min(...lat);
+  const scale = Math.min((width - 92) / Math.max(1e-8, spanX), (height - 104) / Math.max(1e-8, spanY));
+  const projected = ordered.flatMap((node, index) => {
     const day = dayIndex + days.indexOf(dayKey(node.startTime, zone));
     let x, y;
     if (schematic) {
@@ -76,8 +82,52 @@ function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: n
       x = width / 2 + (node.longitude - cx) * correction * scale;
       y = height / 2 - (node.latitude - cy) * scale;
     } else return [];
-    const marker = place({ x, y }, 22, 22);
-    return [{ node, day, x, y, marker, index }];
+    return [{ node, day, x, y, index }];
+  });
+  const occupied: Box[] = [];
+  let viewHeight = height;
+  function fits({ x, y, w, h }: Box) {
+    return x >= 6 + w && x <= width - 6 - w && y >= 6 + h && y <= viewHeight - 6 - h
+      && occupied.every(b => Math.abs(x - b.x) >= w + b.w || Math.abs(y - b.y) >= h + b.h);
+  }
+  function place(origin: Point, w: number, h: number, name?: ReturnType<typeof placeName>) {
+    const labelAt = (x: number, y: number, side: number) => name && ({
+      ...name, x: Math.max(6 + name.w, Math.min(width - 6 - name.w, x)), y: y + side * (h + name.h),
+    });
+    // Reserve a stop and its full name together, before fitting transfer badges.
+    // Prefer the axis with more spare room around the projected route.
+    const wideRoute = spanX > spanY;
+    for (let ring = 0; ring * 6 <= Math.max(width, height); ring++) {
+      const count = Math.max(1, ring * 6);
+      for (let i = 0; i < count; i++) {
+        const angle = i * 2 * Math.PI / count - Math.PI / 2;
+        const x = origin.x + ring * (wideRoute ? 6 : 10) * Math.cos(angle);
+        const y = origin.y + ring * (wideRoute ? 10 : 6) * Math.sin(angle);
+        const box = { x, y, w, h };
+        if (!fits(box)) continue;
+        if (name && ring && projected.some(p => Math.hypot(x - p.x, y - p.y) < 20)) continue;
+        const side = y < height / 2 ? -1 : 1;
+        for (const direction of [side, -side]) {
+          const label = labelAt(x, y, direction);
+          if (label && !fits(label)) continue;
+          occupied.push(box);
+          if (label) occupied.push(label);
+          return { box, label };
+        }
+      }
+    }
+    // A dense day may need another row. Extend the paper instead of reusing
+    // an occupied position or shrinking the 44px keyboard/touch targets.
+    const box = { x: Math.max(w + 6, Math.min(width - w - 6, origin.x)), y: viewHeight + h, w, h };
+    const label = labelAt(box.x, box.y, 1);
+    viewHeight = box.y + h + 2 * (name?.h ?? 0) + 6;
+    occupied.push(box);
+    if (label) occupied.push(label);
+    return { box, label };
+  }
+  const points = projected.map(point => {
+    const { box: marker, label } = place(point, 22, 22, placeName(point.node.title, width));
+    return { ...point, marker, label };
   });
   const legs = points.flatMap((to, i) => {
     const from = points[i - 1], prev = points[i - 2];
@@ -102,27 +152,13 @@ function layout({ nodes, zone, facts = {}, mode, dayIndex = 0 }: Props, width: n
     const control = { x: mid.x - dy * bend, y: mid.y + dx * bend };
     const path = 'M' + from.x + ' ' + from.y + ' Q' + control.x + ' ' + control.y + ' ' + to.x + ' ' + to.y;
     const anchor = { x: (mid.x + control.x) / 2, y: (mid.y + control.y) / 2 };
-    const badge = flagged && minutes != null ? place(anchor, 34, 15) : null;
+    const badge = flagged && minutes != null ? place(anchor, 34, 15).box : null;
     return [{ from, to, path, verified, flagged, minutes, anchor, badge, length }];
-  });
-  const labels = points.map(({ node, marker }) => {
-    const name = node.title.split(/[（(]/)[0].trim();
-    const count = /\p{Script=Han}/u.test(name) ? 6 : 11;
-    const title = name.length > count ? name.slice(0, count - 1) + '…' : name;
-    const w = [...title].reduce((total, char) => total + (char.charCodeAt(0) > 127 ? 7 : 4.2), 2);
-    for (const [dx, dy] of [[0, 32], [0, -32], [w + 23, 0], [-w - 23, 0], [0, 48], [0, -48]]) {
-      const x = Math.max(7 + w, Math.min(width - 7 - w, marker.x + dx));
-      const box = { x, y: marker.y + dy, w, h: 10 };
-      if (fits(box)) {
-        occupied.push(box);
-        return { ...box, title };
-      }
-    }
   });
   const measured = legs.filter(leg => leg.verified).length;
   const coverage = schematic ? 'schematic' : located.length < ordered.length ? 'missing' : !legs.length ? 'noLegs'
     : !measured ? 'estimated' : facts.travelMinutes ? 'sample' : measured === legs.length ? 'measured' : 'mixed';
-  return { points, legs, labels, coverage, schematic, measured } as const;
+  return { points, legs, viewHeight, coverage, schematic, measured } as const;
 }
 
 export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destination, activeId, onHover, onSelect }: Props) {
@@ -140,7 +176,7 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
     observer.observe(canvas.current);
     return () => observer.disconnect();
   }, []);
-  const { points, legs, labels, coverage, schematic, measured } = useMemo(
+  const { points, legs, viewHeight, coverage, schematic, measured } = useMemo(
     () => layout({ nodes, zone, facts, mode, dayIndex }, size.width, size.height),
     [nodes, zone, facts, mode, dayIndex, size],
   );
@@ -164,9 +200,9 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
         {legs.some(leg => leg.flagged) && <span><i />{text('detour')}</span>}
         {!schematic && <Compass size={24} aria-hidden="true" />}
       </div>
-      <div ref={canvas} className="sketch-canvas">
+      <div ref={canvas} className="sketch-canvas" style={{ paddingBottom: viewHeight - size.height }}>
         {!points.length ? <p>{t('routeUnavailable')}</p> :
-          <svg role="group" aria-label={t('routeSketch')} viewBox={'0 0 ' + size.width + ' ' + size.height}>
+          <svg role="group" aria-label={t('routeSketch')} viewBox={'0 0 ' + size.width + ' ' + viewHeight}>
             <defs>
               <marker id={id} viewBox="0 0 10 10" refX="24" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                 <path d="M0 0L10 5L0 10L2 5Z" fill="var(--risk-blocking)" />
@@ -184,11 +220,13 @@ export function RouteSketch({ nodes, zone, facts, mode, dayIndex = 0, destinatio
                 {(anchor.x !== badge.x || anchor.y !== badge.y) &&
                   <line x1="0" y1="0" x2={anchor.x - badge.x} y2={anchor.y - badge.y} />}
                 <rect x="-32" y="-12" width="64" height="24" rx="7" />
-                <text dy=".35em">{minutes} min</text>
+                <text dy=".35em">{minutes} {t('minute')}</text>
               </g>)}
-            {labels.map((label, i) => label &&
-              <text key={points[i].node.id} className="sketch-place" x={label.x} y={label.y} dy=".35em"
-                aria-hidden="true">{label.title}</text>)}
+            {points.map(({ node, label }) => label &&
+              <text key={node.id} className="sketch-place" x={label.x} y={label.y} aria-hidden="true">
+                {label.lines.map((line, i) => <tspan key={i} x={label.x}
+                  y={label.y + (i - (label.lines.length - 1) / 2) * lineHeight} dy=".35em">{line}</tspan>)}
+              </text>)}
             {points.map(({ node, day, marker, index }) => {
               return <g key={node.id} role="button" tabIndex={0} className="sketch-stop"
                 data-stop-id={node.id} data-day={day % 2} aria-pressed={node.id === active?.node.id}

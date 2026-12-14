@@ -25,6 +25,7 @@ export const importMessages = {
     'Day 1\n09:30–12:00 Beijing Zoo\n12:30–13:30 Lunch in Xizhimen\n14:00–16:00 Beijing Planetarium\nDay 2\n10:00–12:00 Temple of Heaven\n15:00 Beijing South Station',
   ],
   importReview: ['确认行程', '確認行程', 'Review your itinerary'],
+  importDateRequired: ['请选择出发日期。', '請選擇出發日期。', 'Please select a start date.'],
   importZone: ['以下均为北京时间', '以下皆為北京時間', 'All times are in Beijing time'],
   importRules: ['规则提取 · 未使用 AI', '規則擷取 · 未使用 AI', 'Rule-based extraction · No AI used'],
   importAI: ['AI 提取', 'AI 擷取', 'AI extraction'],

@@ -41,10 +41,26 @@ beforeEach(async () => {
 });
 afterEach(async () => { vi.restoreAllMocks(); await clearOnTrip(userId, id); });
 
+it.each([
+  ['zh-CN', 'en-US', '我迟到了 30 分钟'],
+  ['zh-TW', 'zh-CN', '我遲到了 30 分鐘'],
+  ['en', 'zh-TW', "I'm 30 minutes late"],
+] as const)('boots a direct /trips/:id/today load in saved %s ahead of browser %s', async (locale, browser, label) => {
+  vi.spyOn(navigator, 'languages', 'get').mockReturnValue([browser]);
+  vi.spyOn(navigator, 'language', 'get').mockReturnValue(browser);
+  rememberLocale(locale);
+  vi.resetModules();
+  const { OnTripPage: DirectPage } = await import('./OnTripPage');
+  renderPage(<DirectPage />, '/trips/' + demo.id + '/today', '/trips/:id/today');
+  await screen.findByRole('button', { name: label });
+  expect(document.documentElement.lang).toBe(locale);
+  expect((await import('../i18n/locale')).getLocale()).toBe(locale);
+});
+
 it('persists a delay through an offline reload, then syncs it and subsequent actions in revision order', async () => {
   const first = open();
   await screen.findByText('Offline · Showing the trip synced at 09:15');
-  fireEvent.click(screen.getByRole('button', { name: 'I’m 30 minutes late' }));
+  fireEvent.click(screen.getByRole('button', { name: "I'm 30 minutes late" }));
   await screen.findByText('Saved here. Will sync when online.');
   const draft = (await readOnTrip(userId, id))!;
   expect(draft.value.nodes?.[2]).toEqual(trip.nodes[2]);
@@ -83,7 +99,7 @@ it('keeps the offline snapshot and refuses a server proposal different from the 
   const apply = vi.spyOn(api, 'applyAdjustment');
   vi.spyOn(api, 'adjust').mockResolvedValue({ id: 'stale', source: 'rules', expectedRevision: 1, resultRevision: null, changes: [] });
   open();
-  fireEvent.click(await screen.findByRole('button', { name: 'I’m 30 minutes late' }));
+  fireEvent.click(await screen.findByRole('button', { name: "I'm 30 minutes late" }));
   await screen.findByText('09:30–11:10');
   act(() => { useShell.setState({ online: true }); });
   await screen.findByText(/The trip has changed/);

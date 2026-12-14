@@ -8,7 +8,10 @@ import {
 const recordings = JSON.parse(await readFile(new URL('../src/lib/demo-recordings.json', import.meta.url), 'utf8'));
 const raw = recordings['hangzhou-2d-messy'];
 const demo = JSON.parse(JSON.stringify(raw).replaceAll(raw.trip.id, 'sample'));
-const { beforeSnapshot, afterSnapshot, appliedOps, progress, proof, facts } = demo;
+const { beforeSnapshot, afterSnapshot, appliedOps, progress, facts } = demo;
+// The home page plays back the stored figures. The online fixture uses today's verifier.
+export const recordedProof = raw.proof;
+const { proof } = verifyScheduleCandidate(beforeSnapshot, afterSnapshot, facts);
 export const date = demo.trip.startDate;
 const at = demo.trip.createdAt;
 const user = { id: 'guest-1', nickname: 'Guest', avatarUrl: '', kind: 'guest' };
@@ -25,8 +28,25 @@ const rows = [
 ].map(({ type, title, latitude, longitude, start, end }) => ({
   type, title, latitude, longitude, start, end, dayIndex: 1, isLocked: type === 'TRANSPORT',
 }));
-export const source = rows.map(row => row.start + '–' + row.end + ' ' + row.title).join('\n');
+export const source = [date, ...rows.map(row => row.start + '–' + row.end + ' ' + row.title)].join('\n');
 export const prompts = { 'zh-CN': '晚一小时出发', 'zh-TW': '晚一小時出發', en: 'Leave an hour later' };
+
+// The historical log can both move and retime a single stop. Its checkbox
+// selects all of that stop's operations without changing their replay order.
+function hangzhouChanges(locale) {
+  const clock = new Intl.DateTimeFormat(locale, {
+    timeZone: beforeSnapshot.timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const window = node => [node.startTime, node.endTime].map(iso => clock.format(Date.parse(iso))).join('–');
+  return [...new Set(appliedOps.map(op => op.nodeId))].map(nodeId => {
+    const from = beforeSnapshot.nodes.find(node => node.id === nodeId);
+    const to = afterSnapshot.nodes.find(node => node.id === nodeId);
+    const moved = appliedOps.some(op => op.nodeId === nodeId && op.type === 'move');
+    const type = !to ? 'to_backup' : moved ? 'reorder' : 'retime';
+    const target = to && window(from) !== window(to) ? ' → ' + window(to) : '';
+    return { id: 'change-' + nodeId, nodeId, type, description: from.title + ' · ' + window(from) + target };
+  });
+}
 
 function oneDayTrip(origin, items, title) {
   const nodes = items.map(({ type, title, latitude, longitude, start, end, isLocked }, sortOrder) => ({
@@ -57,14 +77,31 @@ function publicView(trip) {
 // Isolated, stateful API per browser context. Revision and locale checks deliberately
 // happen on the receiving side, including the actual EventSource HTTP connection.
 export function createApi(locale, errors) {
-  const { summary, reasons } = demo.localized[locale];
+  const { summary, reasons: recordedReasons } = demo.localized[locale];
+  const reasons = recordedReasons.map(line => line.replace(recordedProof.scoreBefore + ' → ' + recordedProof.scoreAfter,
+    proof.scoreBefore + ' → ' + proof.scoreAfter));
+  const changes = hangzhouChanges(locale);
   const trips = {};
   const calls = [];
   let resolveStream;
   let change;
+  let preview;
+  function replay(changeIds) {
+    const selected = changes.filter(item => changeIds.includes(item.id));
+    assert.deepEqual(changeIds, selected.map(item => item.id));
+    const ops = appliedOps.filter(op => selected.some(item => item.nodeId === op.nodeId));
+    const candidate = applyOptimizeOps(beforeSnapshot, ops, facts);
+    const check = verifyScheduleCandidate(beforeSnapshot, candidate, facts);
+    const blockers = check.hardViolations.map(({ category, nodeIds, message }) => {
+      const names = nodeIds.map(id => beforeSnapshot.nodes.find(node => node.id === id).title);
+      const closed = { 'zh-CN': '超出开放时间', 'zh-TW': '超出開放時間', en: 'Outside opening hours' };
+      return names.join(' → ') + ' · ' + (category === 'attraction_closed' ? closed[locale] : message);
+    });
+    return { candidate, ops, selected, result: { proof: check.proof, valid: shouldAcceptCandidate(check), blockers } };
+  }
   const proposal = {
     id: 'opt', tripId: 'sample', locale, pace: 'balanced', idempotencyKey: 'preview-1',
-    status: 'pending', expectedRevision: 1, beforeSnapshot, afterSnapshot, proof, progress, appliedOps,
+    status: 'pending', expectedRevision: beforeSnapshot.revision, beforeSnapshot, afterSnapshot, proof, progress, appliedOps, changes,
     engineSource: proof.engineSource, reasons, verifiedReasons: reasons, createdAt: at, updatedAt: at,
     acceptedAt: null, undoneAt: null,
   };
@@ -106,7 +143,7 @@ export function createApi(locale, errors) {
       assert.ok(body.idempotencyKey);
       assert.equal(body.pace, 'balanced');
       assert.equal(body.preference, 'Keep the train fixed');
-      return { ...proposal, proof: null, progress: [], appliedOps: [], afterSnapshot: null, engineSource: null };
+      return { ...proposal, proof: null, progress: [], appliedOps: [], changes: [], afterSnapshot: null, engineSource: null };
     }
     if (key === 'GET /trips/sample/optimize/opt/stream') {
       assert.equal(query.get('locale'), locale);
@@ -117,18 +154,29 @@ export function createApi(locale, errors) {
       return;
     }
     if (key === 'GET /trips/sample/optimize/opt') return proposal;
+    if (key === 'POST /trips/sample/optimize/opt/preview') {
+      assert.deepEqual(body, { changeIds: body.changeIds, locale });
+      preview = replay(body.changeIds);
+      return preview.result;
+    }
     if (key === 'POST /trips/sample/optimize/opt/apply') {
-      assert.deepEqual(body.selectedOpIndices, appliedOps.slice(0, -1).map((_, i) => i));
-      const selected = body.selectedOpIndices.map(i => appliedOps[i]);
-      const candidate = applyOptimizeOps(beforeSnapshot, selected, facts);
-      const check = verifyScheduleCandidate(beforeSnapshot, candidate, facts);
-      assert.ok(shouldAcceptCandidate(check), 'Selected subset failed shared verification');
+      assert.equal(query.get('locale'), locale);
+      const changeIds = changes.filter(item => item.nodeId !== 'sample-6').map(item => item.id);
+      assert.deepEqual(body, { expectedRevision: trip.revision, locale, changeIds });
+      const accepted = replay(body.changeIds);
+      assert.deepEqual(accepted, preview, 'Apply must match the latest preview');
+      const { candidate, ops, selected, result } = accepted;
+      assert.ok(result.valid, 'Selected subset failed shared verification');
+      assert.notDeepEqual(candidate, afterSnapshot, 'The unchecked time must not be applied');
       trip.nodes = candidate.nodes;
-      Object.assign(proposal, { status: 'applied', acceptedAt: at, afterSnapshot: candidate, proof: check.proof, appliedOps: selected });
+      trip.backupNodes = candidate.backupNodes;
+      Object.assign(proposal, { status: 'applied', acceptedAt: at, afterSnapshot: candidate, proof: result.proof,
+        appliedOps: ops, changes: selected });
       return { optimization: proposal, changeId: 'opt-change', revision: ++trip.revision };
     }
     if (key === 'POST /trips/sample/optimize/opt/undo') {
       trip.nodes = structuredClone(beforeSnapshot.nodes);
+      trip.backupNodes = beforeSnapshot.backupNodes;
       trip.nodes[0].notes = 'PRIVATE_NOTE';
       proposal.status = 'undone';
       return { optimization: proposal, changeId: 'opt-change', revision: ++trip.revision };
@@ -169,7 +217,7 @@ export function createApi(locale, errors) {
     }
     if (key === 'POST /import/extract') {
       assert.deepEqual(body, { locale, text: source });
-      return { draftId: 'extract', locale, expiresAt: hour('23:59'), source: 'rules',
+      return { draftId: 'extract', locale, expiresAt: hour('23:59'), source: 'rules', suggestedStartDate: date,
         rows: rows.map(row => ({ ...row, quote: row.title, timeEstimated: false, confidence: 'high' })) };
     }
     if (key === 'POST /import/commit') {
@@ -184,6 +232,7 @@ export function createApi(locale, errors) {
     }
     if (key === 'PATCH /planning/sessions/session/answers') {
       assert.deepEqual(body, { expectedVersion: 1, questionId: 'dates', value: 'undecided' });
+      session.profile.datesDecided = true;
       return Object.assign(session, { question: null, ready: true, version: 2 });
     }
     if (key === 'POST /planning/sessions/session/generate') {
@@ -240,7 +289,7 @@ export function createApi(locale, errors) {
   }
 
   return {
-    calls, token, proof, finishStream: () => resolveStream(),
+    calls, token, proof, changes, get preview() { return preview?.result; }, finishStream: () => resolveStream(),
     async serve(req, res, url) {
       const key = req.method + ' ' + url.pathname.slice('/api'.length);
       try {

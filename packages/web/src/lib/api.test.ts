@@ -85,6 +85,28 @@ it('coalesces simultaneous 401s, changes the snapshot owner and replays the orig
   expect(fetchMock).toHaveBeenCalledTimes(9);
 });
 
+it('previews even an empty selection and preserves the localized apply conflict and blockers', async () => {
+  const { api } = await import('./api');
+  const locale = 'zh-TW';
+  const blockers = ['靈隱寺和午餐重疊 15 分鐘。', '趕不上 17:10 的高鐵。'];
+  const message = '所選變動未通過核對。';
+  const preview = { proof: { scoreAfter: 61 }, valid: false, blockers };
+  fetchMock.mockResolvedValueOnce(guest('alice')).mockResolvedValueOnce(Response.json(preview))
+    .mockResolvedValueOnce(Response.json({ message, blockers }, { status: 409 }));
+  const changeIds = ['change-2', 'change-7'];
+  await expect(api.preview('t/1', 'o?', { changeIds: [], locale })).resolves.toEqual(preview);
+  await expect(api.apply('t/1', 'o?', { expectedRevision: 4, changeIds, locale }))
+    .rejects.toMatchObject({ status: 409, message, blockers });
+  expect(fetchMock.mock.calls[1][0]).toBe('/api/trips/t%2F1/optimize/o%3F/preview');
+  expect(fetchMock.mock.calls[2][0]).toMatch(/^\/api\/trips\/t%2F1\/optimize\/o%3F\/apply\b/);
+  expect(body(1)).toEqual({ changeIds: [], locale });
+  expect(body(2)).toEqual({ changeIds, locale, expectedRevision: 4 });
+  for (const [, options] of fetchMock.mock.calls.slice(1)) {
+    expect(options?.method).toBe('POST');
+    expect(new Headers(options?.headers).get('X-CalmRoute')).toBe('1');
+  }
+});
+
 it('releases a failed bootstrap and distinguishes network loss from a revision conflict', async () => {
   const { api, isUnavailable } = await import('./api');
   fetchMock.mockRejectedValueOnce(new TypeError('offline'))

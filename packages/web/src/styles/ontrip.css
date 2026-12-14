@@ -69,7 +69,8 @@ main:has(.ontrip) { margin-top: clamp(4px, 1.3vw, 20px); }
 }
 .ontrip-late:enabled:hover { background: var(--brand-sage-soft); }
 .ontrip-delay p, .ontrip-pending, .ontrip-synced, .ontrip-rest { font-size: var(--text-meta); }
-.ontrip-pending, .ontrip-synced { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; color: var(--brand-pine); }
+.ontrip-pending, .ontrip-synced { color: var(--brand-pine); }
+.ontrip-pending { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .ontrip-pending button { text-decoration: underline; text-underline-offset: 4px; }
 .ontrip-rest li {
   padding: 10px 14px;

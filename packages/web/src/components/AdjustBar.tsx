@@ -19,6 +19,8 @@ export function AdjustBar({ snapshot, date, selected, disabled, mobile, refresh 
   const [preview, setPreview] = useState<AdjustmentPreview>();
   const [undo, setUndo] = useState<{ id: string; expires: number }>();
   const [error, setError] = useState('');
+  const proposing = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
   const retry = useRef<{ input: string; key: string }>();
   const input = useRef<HTMLInputElement>(null);
   const time = clock(timeZone);
@@ -45,6 +47,7 @@ export function AdjustBar({ snapshot, date, selected, disabled, mobile, refresh 
     mutationFn: (body: AdjustmentRequest) => api.adjust(tripId, body),
     onSuccess: value => { setPreview(value); retry.current = undefined; },
     onError: failure,
+    onSettled: () => { proposing.current = false; setSubmitting(false); },
   });
   const apply = useMutation({
     mutationFn: (change: AdjustmentPreview) => api.applyAdjustment(tripId, change.id, change.expectedRevision),
@@ -62,11 +65,12 @@ export function AdjustBar({ snapshot, date, selected, disabled, mobile, refresh 
     onSuccess: async () => { setUndo(undefined); await refresh(); },
     onError: failure,
   });
-  const busy = propose.isPending || apply.isPending || restore.isPending;
+  const busy = submitting || apply.isPending || restore.isPending;
+  const formDisabled = disabled || busy || !!preview;
   function submit(event: FormEvent) {
     event.preventDefault();
     const request = text.trim();
-    if (!request || busy || disabled) return;
+    if (!request || proposing.current || formDisabled) return;
     setError('');
     const indoor = request === t('wbIndoor');
     const candidates = nodes.filter(n => n.type === 'ATTRACTION' && !isLocked(n) && dayKey(n.startTime, timeZone) === date);
@@ -76,22 +80,25 @@ export function AdjustBar({ snapshot, date, selected, disabled, mobile, refresh 
       expectedRevision: revision, selectedDate: date, nodeId: indoor ? stop.id : undefined };
     const key = JSON.stringify([body, locale]);
     if (key !== retry.current?.input) retry.current = { input: key, key: crypto.randomUUID() };
+    // A second submit can arrive before React commits the disabled controls.
+    proposing.current = true;
+    setSubmitting(true);
     propose.mutate({ ...body, idempotencyKey: retry.current.key });
   }
 
   const form = <form className="wb-adjust" onSubmit={submit}>
     <div className="wb-chips">
-      {chips.map(key => <button key={key} type="button" disabled={disabled || busy}
+      {chips.map(key => <button key={key} type="button" disabled={formDisabled}
         aria-pressed={text === t(key)} onClick={() => { setText(t(key)); setError(''); input.current?.focus(); }}>
         <span>{t(key)}</span>
       </button>)}
     </div>
     <div className="wb-input">
       <input data-testid="adjust-input" aria-label={t('wbChange')} ref={input}
-        placeholder={t('wbChange')} maxLength={120} disabled={disabled || busy}
+        placeholder={t('wbChange')} maxLength={120} disabled={formDisabled}
         value={text} onChange={event => { setText(event.target.value); setError(''); }} />
-      <button className="action" data-testid="adjust-propose" disabled={!text.trim() || disabled || busy}>
-        {t(propose.isPending ? 'busy' : 'wbAdjust')}
+      <button className="action" type="submit" data-testid="adjust-propose" disabled={!text.trim() || formDisabled}>
+        {t(submitting ? 'busy' : 'wbAdjust')}
       </button>
     </div>
     {error && !preview && <p role="alert">{t(error)}</p>}
@@ -100,7 +107,7 @@ export function AdjustBar({ snapshot, date, selected, disabled, mobile, refresh 
     dayKey(n.startTime, timeZone).slice(5).replace('-', '/') + ' · ' + time(n.startTime) + '–' + time(n.endTime);
 
   return <>
-    {mobile ? <button className="wb-secondary" data-testid="adjust-open" disabled={disabled}
+    {mobile ? <button className="wb-secondary" data-testid="adjust-open" disabled={formDisabled}
       onClick={() => setOpen(true)}><PencilLine size={17} />{t('wbAdjust')}</button> : form}
     {mobile && open && !preview && <WorkbenchDialog title={t('wbAdjust')} close={() => setOpen(false)} busy={busy}>{form}</WorkbenchDialog>}
     {preview && <WorkbenchDialog title={t('wbDiff')} close={() => { setPreview(undefined); setError(''); }} busy={busy}>

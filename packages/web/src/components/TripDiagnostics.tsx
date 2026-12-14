@@ -2,10 +2,9 @@ import { useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronDown, CircleAlert, Info, Radar, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useLocale } from '../i18n';
 import { gap, type Diagnosis, type Issue } from '../lib/workbench';
-import { transferBuffer } from '@huaixu/shared';
+import { COMFORT_WEIGHTS, transferBuffer } from '@huaixu/shared';
 
 const sections = ['wbFeasible', 'wbLoad', 'wbTempo', 'wbRest', 'wbMeals', 'wbWeather'];
-const weights = [30, 20, 20, 10, 10, 10];
 
 function ComfortGauge({ report }: { report: Diagnosis }) {
   const { t } = useLocale();
@@ -17,12 +16,12 @@ function ComfortGauge({ report }: { report: Diagnosis }) {
         + ' ' + (score ?? 0) + '%, var(--border-hairline) 0)' }}>
         <b>{score ?? '—'}</b>
       </span>
-      <span>Comfort Score v2<small>{t('wbComfort')}</small></span>
+      <span>{t('wbComfortTitle')}<small>{t('wbComfort')}</small></span>
       <ChevronDown size={18} />
     </button>
     {expanded && <div className="wb-bars" title={t('wbGaugeHint')} aria-label={t('wbGaugeHint')} role="group">
       {bars.map((value, i) => <div key={sections[i]}>
-        <span>{t(sections[i])} {weights[i]}%</span>
+        <span>{t(sections[i])} {COMFORT_WEIGHTS[i]}%</span>
         <b>{value ?? '—'}</b>
         <div className="wb-track"><div data-low={value != null && value < 60} style={{ width: (value ?? 0) + '%' }} /></div>
       </div>)}
