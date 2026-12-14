@@ -50,10 +50,13 @@ const response = await fetch('/api/auth/guest', {
 | --- | --- |
 | `PATCH /nodes/:nodeId` | 传 `expectedRevision` 和 `isLocked`。解锁后保留预约信息供再次锁定时恢复。完成或跳过时发送含 `executionStatus` 的完整 `metadata`。兼容原有的 `/api/nodes/:nodeId`。 |
 | `POST /nodes` | 传 `CreateNodeDto` 和可选的 `expectedRevision`。留白与用餐分别使用 `FREE_TIME`、`DINING`。 |
-| `GET /insights` | 返回 `TripInsight`，最近核验的路段、地点和天气可在有效期内通过 `facts` 读取。主动更新使用 `POST /insights/refresh`。 |
+| `GET /insights` | 返回 `TripInsight`，有效期内通过 `facts` 读取路段、地点和天气。有相邻坐标且缺少有效路线时自动刷新，较慢时先返回已有结果。示例行程不访问外部服务。 |
+| `POST /insights/refresh` | 主动刷新并返回含 `facts` 的 `TripInsight`，五分钟内复用刷新结果。 |
 | `POST /insights/apply` | 传 `snapshotId`、`recommendationId`、`expectedTripRevision` 和 `idempotencyKey`，工作台仅对 `one_tap` 建议直接应用。 |
 | `POST /adjustments/propose` | 兼容 `POST /adjustments`。传 `action`、`expectedRevision`、`idempotencyKey`、`locale` 和可选的 `selectedDate`。文本请求传 `text`，室内替换使用 `replace` 和 `nodeId`。 |
 | `POST /adjustments/:changeId/apply` | 传预览的 `expectedRevision`，只应用用户确认的局部变更。撤销使用 `POST /changes/:changeId/undo`。 |
 | `POST /share` | 从响应的 `shareToken` 生成同源 Web 链接 `/s/:token`，响应中的 `path` 仍供小程序使用。 |
+
+洞察和优化结果的 `facts.routes[]` 可含 `RouteFact.polyline?: Array<[number, number]>`，表示 GCJ-02 路线坐标 `[lat, lng]`，保留 5 位小数，每段最多 80 个点。无轨迹时省略。优化结果仅返回原行程和方案涉及的路段。
 
 在途顺延使用独立的 `delay30` 动作，传入当前站 `nodeId`、当地日期 `selectedDate` 和点击时刻 `fromTime`（RFC 3339）。客户端与服务端共用 `delayUnlockedNodes`。重连时复用同一幂等键，逐站比对预览时间后再应用。原有 `later` 仍为推迟一小时。

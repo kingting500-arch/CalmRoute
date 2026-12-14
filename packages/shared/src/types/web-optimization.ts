@@ -1,4 +1,4 @@
-import type { TripSnapshot } from './insight';
+import type { InsightEnrichments, TripSnapshot } from './insight';
 import type { SupportedLocale } from './locale';
 import type { TripNode } from './node';
 import type { CalmProof, OptimizeOp } from './optimization';
@@ -50,6 +50,8 @@ export interface TripOptimization {
   beforeSnapshot: TripSnapshot;
   /** The result and proof are null until the done event. */
   afterSnapshot: TripSnapshot | null;
+  /** Directed legs of the original and proposed itineraries, without the solver matrix. */
+  facts?: Pick<InsightEnrichments, 'routes'>;
   engineSource: CalmProof['engineSource'] | null;
   proof: CalmProof | null;
   /** Proposed operations while pending, accepted operations once applied. */

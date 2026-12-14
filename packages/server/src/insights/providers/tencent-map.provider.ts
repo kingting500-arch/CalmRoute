@@ -37,22 +37,39 @@ const MIN_OPTIMIZATION_DISTANCE_METERS = 1_000;
 const MIN_OPTIMIZATION_SAVINGS_MINUTES = 15;
 const MAX_WAYPOINTS = 16;
 
+type Point = [number, number];
+type DirectionMode = Exclude<RouteRequest['mode'], 'mixed' | undefined> | 'transit';
+
+function requestedMode({ mode, transportPreference }: RouteRequest): DirectionMode | 'mixed' {
+  return transportPreference === 'public' ? 'transit' : roadMode(transportPreference, mode);
+}
+
+interface TencentRoute {
+  duration?: number;
+  distance?: number;
+  waypoint_order?: number[];
+  polyline?: number[];
+  steps?: Array<{ mode?: string; polyline?: number[]; lines?: Array<{ polyline?: number[] }> }>;
+}
+
 interface TencentDirectionResponse {
   status?: number;
   result?: {
     waypoint_order?: number[];
-    routes?: Array<{ duration?: number; distance?: number; waypoint_order?: number[] }>;
+    routes?: TencentRoute[];
   };
 }
 
 function firstDirection(payload: TencentDirectionResponse) {
   if (payload.status !== 0) throw new Error('tencent_map_invalid_response');
-  for (const { duration, distance, waypoint_order } of payload.result?.routes ?? []) {
+  for (const route of payload.result?.routes ?? []) {
+    const { duration, distance, waypoint_order } = route;
     if (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0) continue;
     if (distance !== undefined && (!Number.isFinite(distance) || distance < 0)) continue;
     if (duration === 0 && distance === undefined) continue;
     // Direction reports minutes and metres. Only a nonzero leg needs a one-minute floor.
     return {
+      route,
       durationMinutes: Math.max((distance ?? 0) > 0 ? 1 : 0, Math.round(duration)),
       distanceMeters: distance,
       order: waypoint_order ?? payload.result?.waypoint_order,
@@ -125,6 +142,79 @@ function validCoordinate(latitude: number | null | undefined, longitude: number 
     && Number.isFinite(longitude)
     && longitude >= -180
     && longitude <= 180;
+}
+
+export function decodeTencentPolyline(coors: number[]): Point[] {
+  if (!Array.isArray(coors) || coors.length % 2 !== 0) return [];
+  const points: Point[] = [];
+  let lat = 0;
+  let lng = 0;
+  for (let i = 0; i < coors.length; i += 2) {
+    if (!Number.isFinite(coors[i]) || !Number.isFinite(coors[i + 1])) return [];
+    lat = i === 0 ? coors[i] : lat + coors[i] / 1_000_000;
+    lng = i === 0 ? coors[i + 1] : lng + coors[i + 1] / 1_000_000;
+    // A corrupt delta makes all subsequent positions unreliable.
+    if (!validCoordinate(lat, lng)) return [];
+    points.push([lat, lng]);
+  }
+  return points;
+}
+
+export function simplifyPolyline(points: Point[], maxPoints = 80): Point[] {
+  const path: Point[] = [];
+  for (const [latitude, longitude] of points) {
+    if (!validCoordinate(latitude, longitude)) continue;
+    const lat = Math.round(latitude * 100_000) / 100_000;
+    const lng = Math.round(longitude * 100_000) / 100_000;
+    const last = path[path.length - 1];
+    if (!last || last[0] !== lat || last[1] !== lng) path.push([lat, lng]);
+  }
+  const limit = Math.max(2, Math.floor(maxPoints));
+  if (path.length <= limit) return path;
+
+  // Best-first Douglas-Peucker: adapt the tolerance to the largest remaining
+  // segment error. Split at most limit - 2 times, including on long zigzags.
+  const scale = Math.cos(path[0][0] * Math.PI / 180);
+  const segments: Array<{ start: number; end: number; split: number; error: number }> = [];
+  function addSegment(start: number, end: number) {
+    const [lat, lng] = path[start];
+    const dx = (path[end][1] - lng) * scale;
+    const dy = path[end][0] - lat;
+    const lengthSquared = dx * dx + dy * dy;
+    let error = 0;
+    let split = start;
+    for (let i = start + 1; i < end; i++) {
+      const x = (path[i][1] - lng) * scale;
+      const y = path[i][0] - lat;
+      const t = lengthSquared ? Math.max(0, Math.min(1, (x * dx + y * dy) / lengthSquared)) : 0;
+      const squared = (x - t * dx) ** 2 + (y - t * dy) ** 2;
+      if (squared > error) {
+        error = squared;
+        split = i;
+      }
+    }
+    if (error > 0) segments.push({ start, end, split, error });
+  }
+  const kept = [0, path.length - 1];
+  addSegment(0, path.length - 1);
+  while (kept.length < limit && segments.length) {
+    const index = segments.reduce((best, s, i) => s.error > segments[best].error ? i : best, 0);
+    const [{ start, end, split }] = segments.splice(index, 1);
+    kept.push(split);
+    addSegment(start, split);
+    addSegment(split, end);
+  }
+  return kept.sort((a, b) => a - b).map(index => path[index]);
+}
+
+function routePolyline(route: TencentRoute, mode: DirectionMode): Point[] {
+  const points = mode === 'transit' && Array.isArray(route.steps)
+    ? route.steps.flatMap(step => {
+      const line = step?.lines?.[0]?.polyline;
+      return decodeTencentPolyline((step?.mode === 'TRANSIT' ? line : step?.polyline ?? line) ?? []);
+    })
+    : decodeTencentPolyline(route.polyline ?? []);
+  return simplifyPolyline(points);
 }
 
 function distanceMeters(a: Coordinate, b: Coordinate): number {
@@ -263,17 +353,7 @@ export class TencentMapProvider {
         attribution: TENCENT_MAP_ATTRIBUTION,
       };
     }
-    const key = this.config.get<string>('TENCENT_MAP_KEY')?.trim();
-    if (!key) {
-      return {
-        facts: [],
-        places: [],
-        optimizations: [],
-        coverage: { status: 'not_configured', attribution: TENCENT_MAP_ATTRIBUTION },
-        attribution: TENCENT_MAP_ATTRIBUTION,
-      };
-    }
-
+    const key = this.config.get<string>('TENCENT_MAP_KEY')?.trim() ?? '';
     const facts: RouteFact[] = [];
     const places = new Map<string, PlaceFact>();
     const pointsByGroup = new Map<string, Map<string, OptimizationPoint>>();
@@ -298,6 +378,9 @@ export class TencentMapProvider {
     const worker = async () => {
       while (cursor < selected.length) {
         const request = selected[cursor++];
+        if (!key && (requestedMode(request) !== 'mixed'
+          || !validCoordinate(request.from.latitude, request.from.longitude)
+          || !validCoordinate(request.to.latitude, request.to.longitude))) continue;
         if (signal?.aborted) {
           failures += 1;
           continue;
@@ -317,6 +400,13 @@ export class TencentMapProvider {
     };
     await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENCY, selected.length) }, worker));
 
+    if (!key) {
+      return {
+        facts, places: [], optimizations: [],
+        coverage: { status: 'not_configured', attribution: TENCENT_MAP_ATTRIBUTION },
+        attribution: TENCENT_MAP_ATTRIBUTION,
+      };
+    }
     const hasEstimates = facts.some(fact => fact.source === 'haversine');
     const status = failures > 0
       ? facts.length > 0 ? 'partial' : signal?.aborted ? 'timeout' : 'unavailable'
@@ -453,20 +543,38 @@ export class TencentMapProvider {
     apiKey: string,
     signal?: AbortSignal,
   ) {
-    const mode = request.transportPreference === 'public' ? 'transit' : roadMode(request.transportPreference, request.mode);
+    const mode = requestedMode(request);
     const pair = { fromNodeId: request.fromNodeId, toNodeId: request.toNodeId };
-    if (mode === 'mixed') {
-      // Match evaluateSchedule's 12 km/h urban estimate, including transfers.
-      const distance = distanceMeters(fromPoint, toPoint);
-      const fact: RouteFact = {
-        ...pair,
-        durationMinutes: this.estimatedMinutes(distance, 'mixed'),
-        distanceMeters: Math.round(distance),
-        source: 'haversine',
-        confidence: 'low',
-      };
-      return { fact, cached: false };
+    if (mode !== 'mixed') return this.direction(mode, pair, fromPoint, toPoint, apiKey, signal);
+
+    const distance = distanceMeters(fromPoint, toPoint);
+    const modes: DirectionMode[] = distance <= 1_500 ? ['walking'] : ['transit', 'driving'];
+    for (const candidate of modes) {
+      if (!apiKey || signal?.aborted) break;
+      try {
+        return await this.direction(candidate, pair, fromPoint, toPoint, apiKey, signal);
+      } catch {
+        // No usable direction. Try the next mode within the same caller deadline.
+      }
     }
+    const fact: RouteFact = {
+      ...pair,
+      durationMinutes: this.estimatedMinutes(distance, 'mixed'),
+      distanceMeters: Math.round(distance),
+      source: 'haversine',
+      confidence: 'low',
+    };
+    return { fact, cached: false };
+  }
+
+  private async direction(
+    mode: DirectionMode,
+    pair: Pick<RouteFact, 'fromNodeId' | 'toNodeId'>,
+    fromPoint: Coordinate,
+    toPoint: Coordinate,
+    apiKey: string,
+    signal?: AbortSignal,
+  ) {
     const requestType = `${mode}_direction`;
     const normalized = {
       from: [fromPoint.latitude.toFixed(5), fromPoint.longitude.toFixed(5)],
@@ -485,10 +593,12 @@ export class TencentMapProvider {
     const to = `${toPoint.latitude},${toPoint.longitude}`;
     const url = `https://apis.map.qq.com/ws/direction/v1/${mode}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&key=${encodeURIComponent(apiKey)}`;
     const payload = await this.fetchTencent<TencentDirectionResponse>(url, signal);
-    const route = firstDirection(payload);
+    const { route, durationMinutes, distanceMeters } = firstDirection(payload);
+    const polyline = routePolyline(route, mode);
     const cachedFact = {
-      durationMinutes: route.durationMinutes,
-      distanceMeters: route.distanceMeters,
+      durationMinutes,
+      distanceMeters,
+      ...(polyline.length >= 2 ? { polyline } : {}),
       source: 'tencent_map' as const,
       confidence: 'high' as const,
     };

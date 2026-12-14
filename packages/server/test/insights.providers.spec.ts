@@ -48,28 +48,96 @@ function fixture(nodes: TripNode[], withWeather = true) {
   return { service, snapshot, snapshots, routes, facts, analysis };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('provider facts in shared schedule diagnostics', () => {
-  it('preserves mixed city minutes without turning a long hotel stay into a leg or activity load', async () => {
+  it('uses mixed transit minutes without turning a long hotel stay into a leg or activity load', async () => {
     const { service, routes, snapshot, facts } = fixture([
       stop('hotel', '00:00', '10:00', { type: NodeType.ACCOMMODATION }),
       stop('a', '11:00', '12:00'),
       stop('b', '12:10', '13:00', { longitude: 0.09 }),
     ], false);
-    const fetch = vi.spyOn(globalThis, 'fetch');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      status: 0, result: { routes: [{ duration: 42, distance: 11200 }] },
+    }));
     const result = await service.refresh('trip', 'owner');
     expect(routes.mock.calls[0][0]).toEqual([expect.objectContaining({
       fromNodeId: 'a', toNodeId: 'b', mode: 'mixed', transportPreference: 'mixed',
     })]);
-    expect(fetch).not.toHaveBeenCalled();
-    expect(facts().routes).toEqual([expect.objectContaining({ durationMinutes: 51, source: 'haversine' })]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(facts().routes).toEqual([expect.objectContaining({ durationMinutes: 42, source: 'tencent_map' })]);
     expect(result.pitfalls).toEqual([expect.objectContaining({
-      category: 'insufficient_commute', severity: 'warning', source: 'rules', nodeIds: ['a', 'b'],
+      category: 'insufficient_commute', severity: 'blocking', source: 'map', nodeIds: ['a', 'b'],
     })]);
     expect(result.recommendations.some(item => item.kind === 'reduce_day_load')).toBe(false);
     expect(result.coverage.weather.status).toBe('unavailable');
     expect(verifyScheduleCandidate(snapshot, snapshot, facts()).proof.weatherCoverage).toBe('unavailable');
+  });
+
+  it('loads imported coordinates on first GET, reuses facts on GET and merged POST, and renews expired facts', async () => {
+    const { service, snapshot, snapshots, analysis, routes } = fixture([
+      stop('a', '09:00', '10:00', { location: '' }),
+      stop('b', '11:00', '12:00', { location: '', longitude: 0.09 }),
+    ], false);
+    vi.mocked(analysis.loadOwnedTrip).mockResolvedValue({ origin: 'import' } as never);
+    snapshot.metadata = { preferredTransport: 'drive' };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      status: 0, result: { routes: [{ distance: 11200, duration: 30, polyline: [0, 0, 5000, 40000, -5000, 50000] }] },
+    }));
+    const [first, concurrent] = await Promise.all([
+      service.getInsights('trip', 'owner'), service.refresh('trip', 'owner'),
+    ]);
+    expect(first.facts?.routes).toMatchObject([{
+      source: 'tencent_map', polyline: [[0, 0], [0.005, 0.04], [0, 0.09]],
+    }]);
+    expect(concurrent.facts).toEqual(first.facts);
+    expect(String(fetch.mock.calls[0][0])).toContain('/direction/v1/driving?');
+    const saved = { ...snapshots.create.mock.calls[0][0].data, ...snapshots.update.mock.calls[0][0].data };
+    expect(saved.result).not.toHaveProperty('facts');
+    snapshots.findUnique.mockResolvedValue(saved);
+    expect((await service.getInsights('trip', 'owner')).facts).toEqual(first.facts);
+    expect((await service.refresh('trip', 'owner')).facts).toEqual(first.facts);
+    saved.enrichments.refreshedAt = new Date(Date.now() - 360_000).toISOString();
+    expect((await service.getInsights('trip', 'owner')).facts).toEqual(first.facts);
+    expect(routes).toHaveBeenCalledTimes(1);
+    saved.expiresAt = new Date(0);
+    expect((await service.getInsights('trip', 'owner')).facts).toEqual(first.facts);
+    expect(routes).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns core promptly on slow first view while POST joins the pending refresh', async () => {
+    vi.useFakeTimers();
+    const { service, routes, snapshots } = fixture([stop('a', '09:00', '10:00'), stop('b', '11:00', '12:00')], false);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    routes.mockImplementationOnce(async () => {
+      await gate;
+      return { facts: [], places: [], optimizations: [], coverage: { status: 'unavailable' } };
+    });
+    const first = service.getInsights('trip', 'owner');
+    await vi.advanceTimersByTimeAsync(1800);
+    expect((await first).facts).toBeUndefined();
+    expect(snapshots.update).not.toHaveBeenCalled();
+    const post = service.refresh('trip', 'owner');
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    await post;
+    expect(routes).toHaveBeenCalledTimes(1);
+    expect(snapshots.update).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['origin', 'metadata'])('keeps demo GET and POST offline using the %s marker', async marker => {
+    const { service, analysis, snapshot, routes } = fixture([stop('a', '09:00', '10:00'), stop('b', '11:00', '12:00')]);
+    if (marker === 'origin') vi.mocked(analysis.loadOwnedTrip).mockResolvedValue({ origin: 'demo' } as never);
+    else snapshot.metadata = { planningSource: 'demo' };
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+    await service.getInsights('trip', 'owner');
+    await service.refresh('trip', 'owner');
+    expect(routes).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('turns daily JSON into one local outdoor warning, indoor backup and a matching proof', async () => {
@@ -77,11 +145,11 @@ describe('provider facts in shared schedule diagnostics', () => {
       stop('park', '07:00', '08:00', { metadata: { outdoor: true } }),
       stop('museum', '10:00', '11:00', { metadata: { isOutdoor: false } }),
     ]);
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
-      daily: [{ fxDate: date, textDay: '晴', tempMax: '35', tempMin: '27' }],
-    }));
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
+      String(url).includes('/direction/') ? Response.json({ status: 0, result: { routes: [{ duration: 0, distance: 0 }] } })
+        : Response.json({ daily: [{ fxDate: date, textDay: '晴', tempMax: '35', tempMin: '27' }] }));
     const result = await service.refresh('trip', 'owner');
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
     const warnings = result.pitfalls?.filter(item => item.category === 'weather_exposure');
     expect(warnings).toEqual([expect.objectContaining({
       source: 'weather', date, severity: 'warning', nodeIds: ['park'],
@@ -117,11 +185,11 @@ describe('provider facts in shared schedule diagnostics', () => {
     ]);
   });
 
-  it('bypasses pre-v2 snapshots even during the five-minute refresh merge window', async () => {
+  it('bypasses v2 snapshots even during the five-minute refresh merge window', async () => {
     const { service, snapshot, snapshots, analysis } = fixture([stop('park', '10:00', '11:00')], false);
     const old = analysis.buildCore(snapshot, { snapshotId: 'old' });
     snapshots.findUnique.mockImplementation(async ({ where }) =>
-      where.tripId_tripRevision_inputHash_engineVersion.engineVersion === INSIGHT_ENGINE_VERSION
+      where.tripId_tripRevision_inputHash_engineVersion.engineVersion === `${INSIGHT_ENGINE_VERSION}+providers.v2`
         ? { core: old, result: old, enrichments: { refreshedAt: new Date().toISOString() } }
         : null);
     const result = await service.refresh('trip', 'owner');

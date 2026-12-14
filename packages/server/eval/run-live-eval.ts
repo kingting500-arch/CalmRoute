@@ -43,13 +43,8 @@ function verify(row: Row, ctx: ScheduleContext, after: TripSnapshot, proof: Calm
   const days = [...groupDays(before.nodes.filter(isStop), before.timeZone).values()];
   const pairs = days.reduce((n, day) => n + day.length * (day.length - 1), 0);
   const edges = Object.values(facts.travelMinutes ?? {}).reduce((n, tos) => n + Object.keys(tos).length, 0);
-  const mixed = before.metadata?.preferredTransport === 'mixed';
-  row.routes = mixed ? '估算' : edges + '/' + pairs;
-  if (mixed) {
-    if (edges || facts.routes?.filter(r => r.source === 'haversine').length !== pairs || proof.routingCoverageRatio) {
-      row.issues.push('MIXED_COVERAGE');
-    }
-  } else if (!pairs || edges !== pairs || baseline.routingCoverageRatio !== 1 || proof.routingCoverageRatio !== 1) {
+  row.routes = edges + '/' + pairs;
+  if (!pairs || edges !== pairs || baseline.routingCoverageRatio !== 1 || proof.routingCoverageRatio !== 1) {
     row.issues.push('MAP_INCOMPLETE');
   }
   row.weather = facts.coverage?.weather?.status ?? 'not_requested';

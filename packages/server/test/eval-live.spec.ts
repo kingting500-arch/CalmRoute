@@ -71,6 +71,7 @@ it.skipIf(process.getuid?.() === 0)('checks T8 gates with simulated wire respons
   await withEvalDatabase(db => execute(db, run));
   expect(run.rows.map(r => [r.id, r.issues]).filter(([, issues]) => issues.length)).toEqual([]);
   expect(run.rows.flatMap(r => r.calls)).toHaveLength(22);
+  expect(run.rows.find(r => r.id === 'G08')?.routes).toBe('2/2');
   expect(run.rows.find(r => r.id === 'G09')?.pitfalls).toContain('weather_exposure');
   expect(locales).toEqual(new Set(['zh-CN', 'zh-TW', 'en']));
   expect(totals(run)).toMatchObject({ passed: true, improved: 11, languages: 3, imports: 3 });

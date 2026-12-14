@@ -39,6 +39,7 @@ import { PlaceRequest, ProviderResult, roadMode, RouteProviderResult, RouteReque
 // GET and refresh can reuse a stored result before either provider is called.
 const SNAPSHOT_ENGINE_VERSION = `${INSIGHT_ENGINE_VERSION}+providers.${PROVIDER_CACHE_VERSION}`;
 const REFRESH_MERGE_MS = 5 * 60 * 1_000;
+const FIRST_VIEW_WAIT_MS = 1_800;
 const REFRESH_BUDGET_MS = 7_000;
 const PROVIDER_BUDGET_MS = 5_000;
 const DATABASE_RESERVE_MS = 1_500;
@@ -49,6 +50,7 @@ type PlaceProviderResult = Awaited<ReturnType<TencentMapProvider['getPlaces']>>;
 type WeatherProviderResult = Awaited<ReturnType<QWeatherProvider['getForecast']>>;
 
 interface SnapshotResolution {
+  demo: boolean;
   record: TripInsightSnapshot;
   snapshot: TripSnapshot;
   core: TripInsight;
@@ -207,25 +209,57 @@ export class InsightsService {
   ) {}
 
   async getInsights(tripId: string, userId: string): Promise<TripInsight> {
-    const { record, result } = await this.resolveSnapshot(tripId, userId);
+    const startedAt = Date.now();
+    const resolution = await this.resolveSnapshot(tripId, userId);
+    const current = this.withFreshFacts(resolution);
+    if (resolution.demo || this.recentlyRefreshed(resolution.record)) return current;
+    const requests = this.routeRequests(resolution.snapshot);
+    const missing = requests.some(({ from, to, fromNodeId, toNodeId }) =>
+      from.latitude != null && from.longitude != null && to.latitude != null && to.longitude != null
+      && !current.facts?.routes?.some(route => route.fromNodeId === fromNodeId
+        && route.toNodeId === toNodeId && route.source === 'tencent_map'));
+    if (!missing) return current;
+
+    // Slow lookups can finish and persist in the background. A concurrent POST
+    // joins the same work and can wait for the full refresh budget.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.refreshSnapshot(resolution, startedAt, requests).catch(() => current),
+        new Promise<TripInsight>(resolve => {
+          timer = setTimeout(() => resolve(current), Math.max(0, FIRST_VIEW_WAIT_MS - (Date.now() - startedAt)));
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private withFreshFacts({ record, result }: SnapshotResolution): TripInsight {
     if (!record.expiresAt || record.expiresAt.getTime() <= Date.now()) return result;
     const { routes, places, weather }: InsightEnrichments = parseObject(record.enrichments);
-    if (!routes && !places && !weather) return result;
-    return { ...result, facts: { routes, places, weather } };
+    return routes || places || weather ? { ...result, facts: { routes, places, weather } } : result;
+  }
+
+  private recentlyRefreshed(record: TripInsightSnapshot) {
+    if (record.expiresAt && record.expiresAt.getTime() <= Date.now()) return false;
+    const { refreshedAt } = parseObject(record.enrichments);
+    return typeof refreshedAt === 'string' && Date.now() - Date.parse(refreshedAt) < REFRESH_MERGE_MS;
   }
 
   async refresh(tripId: string, userId: string): Promise<TripInsight> {
     const startedAt = Date.now();
     const resolution = await this.resolveSnapshotWithinBudget(tripId, userId, startedAt);
-    const enrichmentRecord = parseObject(resolution.record.enrichments);
-    const refreshedAt = typeof enrichmentRecord.refreshedAt === 'string' ? Date.parse(enrichmentRecord.refreshedAt) : 0;
-    if (Number.isFinite(refreshedAt) && Date.now() - refreshedAt < REFRESH_MERGE_MS) return resolution.result;
+    if (resolution.demo || this.recentlyRefreshed(resolution.record)) return this.withFreshFacts(resolution);
+    return this.refreshSnapshot(resolution, startedAt, this.routeRequests(resolution.snapshot));
+  }
 
-    const key = `${tripId}:${resolution.snapshot.revision}:${resolution.record.inputHash}`;
+  private refreshSnapshot(resolution: SnapshotResolution, startedAt: number, requests: RouteRequest[]) {
+    const key = `${resolution.snapshot.tripId}:${resolution.snapshot.revision}:${resolution.record.inputHash}`;
     const running = this.refreshInFlight.get(key);
     if (running) return running;
     const controller = new AbortController();
-    const work = this.performRefresh(resolution, startedAt, controller);
+    const work = this.performRefresh(resolution, startedAt, controller, requests);
     const task = this.capRefreshAtSevenSeconds(work, resolution, startedAt, controller)
       .finally(() => this.refreshInFlight.delete(key));
     this.refreshInFlight.set(key, task);
@@ -378,6 +412,7 @@ export class InsightsService {
   private async resolveSnapshot(tripId: string, userId: string): Promise<SnapshotResolution> {
     const trip = await this.analysis.loadOwnedTrip(tripId, userId);
     const snapshot = this.analysis.toSnapshot(trip);
+    const demo = trip.origin === 'demo' || snapshot.metadata?.planningSource === 'demo';
     const inputHash = this.analysis.hashSnapshot(snapshot);
     const unique = {
       tripId,
@@ -393,7 +428,7 @@ export class InsightsService {
       const result = parseInsight(record.result);
       if (core && result) {
         const currentResult = record.expiresAt && record.expiresAt.getTime() <= Date.now() ? core : result;
-        return { record, snapshot, core, result: currentResult };
+        return { record, snapshot, demo, core, result: currentResult };
       }
     }
 
@@ -420,9 +455,9 @@ export class InsightsService {
       if (!record) throw error;
       const winnerCore = parseInsight(record.core);
       const winnerResult = parseInsight(record.result);
-      if (winnerCore && winnerResult) return { record, snapshot, core: winnerCore, result: winnerResult };
+      if (winnerCore && winnerResult) return { record, snapshot, demo, core: winnerCore, result: winnerResult };
     }
-    return { record, snapshot, core, result: core };
+    return { record, snapshot, demo, core, result: core };
   }
 
   private placeRequests(snapshot: TripSnapshot): PlaceRequest[] {
@@ -550,21 +585,17 @@ export class InsightsService {
     };
   }
 
-  private async performRefresh(
-    resolution: SnapshotResolution,
-    refreshStartedAt: number,
-    controller: AbortController,
-  ): Promise<TripInsight> {
-    const nodes = [...resolution.snapshot.nodes].sort(compareTripNodes);
-    const preferredTransport = resolution.snapshot.metadata?.preferredTransport;
+  private routeRequests(snapshot: TripSnapshot): RouteRequest[] {
+    const nodes = [...snapshot.nodes].sort(compareTripNodes);
+    const preferredTransport = snapshot.metadata?.preferredTransport;
     const mode = roadMode(preferredTransport);
     const routeRequests: RouteRequest[] = [];
     let optimizationSegment = 0;
     for (let index = 0; index < nodes.length - 1 && routeRequests.length < 20; index += 1) {
       const from = nodes[index];
       const to = nodes[index + 1];
-      const fromDay = localDate(from.startTime, resolution.snapshot.timeZone);
-      const toDay = localDate(to.startTime, resolution.snapshot.timeZone);
+      const fromDay = localDate(from.startTime, snapshot.timeZone);
+      const toDay = localDate(to.startTime, snapshot.timeZone);
       const fromHasPlace = (from.latitude != null && from.longitude != null) || Boolean(from.location.trim());
       const toHasPlace = (to.latitude != null && to.longitude != null) || Boolean(to.location.trim());
       if (from.type === NodeType.TRANSPORT
@@ -594,11 +625,20 @@ export class InsightsService {
         optimizationGroup: `${fromDay}:${optimizationSegment}`,
         fromSequenceIndex: index,
         toSequenceIndex: index + 1,
-        region: resolution.snapshot.destination,
+        region: snapshot.destination,
         mode,
         transportPreference: preferredTransport,
       });
     }
+    return routeRequests;
+  }
+
+  private async performRefresh(
+    resolution: SnapshotResolution,
+    refreshStartedAt: number,
+    controller: AbortController,
+    routeRequests: RouteRequest[],
+  ): Promise<TripInsight> {
     const refreshedAt = new Date().toISOString();
     let providerAbortBudget: ReturnType<typeof setTimeout> | undefined;
     let providerHardBudget: ReturnType<typeof setTimeout> | undefined;

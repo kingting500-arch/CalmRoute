@@ -160,7 +160,9 @@ type Endpoint = Coordinates & Pick<TripNode, 'id'>;
 export function routeBetween(from: Endpoint, to: Endpoint, facts: ScheduleFacts, mode?: PreferredTransport) {
   const matrix = facts.travelMinutes;
   const minutes = typeof matrix === 'function' ? matrix(from.id, to.id) : matrix?.[from.id]?.[to.id];
-  const route = facts.routes?.find(fact => fact.fromNodeId === from.id && fact.toNodeId === to.id);
+  const route = minutes == null
+    ? facts.routes?.find(fact => fact.fromNodeId === from.id && fact.toNodeId === to.id)
+    : undefined;
   const supplied = minutes ?? route?.durationMinutes;
   if (supplied != null && Number.isFinite(supplied) && supplied >= 0) {
     return { minutes: Math.ceil(supplied), verified: minutes != null || route?.source === 'tencent_map' };

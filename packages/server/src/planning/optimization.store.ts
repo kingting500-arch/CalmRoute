@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { OptimizerService } from './optimizer.service';
 import { json } from './planning.service';
 import { optimizationDiff } from './optimization-diff';
+import { itineraryRoutes } from './optimizer-facts';
 
 type Preview = Awaited<ReturnType<OptimizerService['preview']>>;
 type Stage = OptStreamEvent['stage'];
@@ -33,7 +34,9 @@ function proofData(row: Row) {
 export function optimizationView(row: Row): TripOptimization {
   const beforeSnapshot = row.beforeSnapshot as unknown as TripSnapshot;
   const afterSnapshot = row.afterSnapshot as unknown as TripSnapshot | null;
-  const { proof } = proofData(row);
+  const { proof, verificationFacts } = proofData(row);
+  const routes = verificationFacts?.routes?.length && afterSnapshot
+    ? itineraryRoutes(verificationFacts.routes, beforeSnapshot, afterSnapshot) : [];
   const locale = row.locale as TripOptimization['locale'];
   const changes = afterSnapshot ? optimizationDiff(beforeSnapshot, afterSnapshot, locale).changes : [];
   return {
@@ -41,6 +44,7 @@ export function optimizationView(row: Row): TripOptimization {
     pace: row.pace as TripOptimization['pace'], locale, changes,
     status: row.status as TripOptimization['status'], expectedRevision: beforeSnapshot.revision,
     beforeSnapshot, afterSnapshot,
+    ...(routes.length ? { facts: { routes } } : {}),
     engineSource: proof?.engineSource ?? null, proof, progress: events(row),
     appliedOps: row.appliedOps as unknown as TripOptimization['appliedOps'],
     reasons: row.reasons as string[], verifiedReasons: row.verifiedReasons as string[],
@@ -112,8 +116,16 @@ export class OptimizationStore {
     const compute = async () => {
       try {
         const { facts, ...result } = await preview(report);
+        const routes = facts.routes ?? [];
+        const verificationFacts = {
+          ...facts,
+          routes: [
+            ...routes.filter(route => route.source !== 'tencent_map'),
+            ...itineraryRoutes(routes.filter(route => route.source === 'tencent_map'), before, result.candidate),
+          ],
+        };
         const saved = await client.tripOptimization.update({ where, data: {
-          afterSnapshot: json(result.candidate), engineSource: result.source, proof: json({ ...result.proof, verificationFacts: facts }),
+          afterSnapshot: json(result.candidate), engineSource: result.source, proof: json({ ...result.proof, verificationFacts }),
           appliedOps: json(result.ops), reasons: result.reasons, verifiedReasons: result.reasons,
           progress: json([...history, event('done')]),
         } });

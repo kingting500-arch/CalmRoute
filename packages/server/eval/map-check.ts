@@ -11,7 +11,7 @@ const leg = {
 const coordinates = (point: typeof leg.from) => [point.latitude.toFixed(5), point.longitude.toFixed(5)];
 const normalized = { from: coordinates(leg.from), to: coordinates(leg.to), mode: leg.mode };
 const cacheKey = createHash('sha256')
-  .update('v2:tencent_map:walking_direction:' + JSON.stringify(normalized)).digest('hex');
+  .update('v3:tencent_map:walking_direction:' + JSON.stringify(normalized)).digest('hex');
 
 type Direction = { duration?: number; distance?: number };
 type Result = { rawMinutes: number | null; minutes: number | null; versionedHit: boolean; ok: boolean };

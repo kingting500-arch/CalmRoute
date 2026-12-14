@@ -16,7 +16,7 @@ function optimizerRoadMode(transportPreference?: PreferredTransport | 'walking')
   return transportPreference === 'walking' ? 'walking' : roadMode(transportPreference, 'driving');
 }
 
-function* directedPairs(days: Days): Generator<[TripNode, TripNode]> {
+function* itineraryPairs(days: Days): Generator<[TripNode, TripNode]> {
   // Cover the original itinerary first, even if the provider times out midway.
   let previous: TripNode | undefined;
   for (const stops of days.values()) {
@@ -26,6 +26,10 @@ function* directedPairs(days: Days): Generator<[TripNode, TripNode]> {
       previous = to;
     }
   }
+}
+
+function* directedPairs(days: Days): Generator<[TripNode, TripNode]> {
+  yield* itineraryPairs(days);
   let yesterday: TripNode[] = [];
   for (const stops of days.values()) {
     const first = stops[0];
@@ -39,6 +43,17 @@ function* directedPairs(days: Days): Generator<[TripNode, TripNode]> {
     }
     yesterday = stops;
   }
+}
+
+// The solver needs all directed minutes, but only legs shown on the two
+// itineraries need geometry. Never infer a reverse route from its opposite.
+export function itineraryRoutes(routes: RouteFact[], ...snapshots: TripSnapshot[]): RouteFact[] {
+  const edges = new Set<string>();
+  for (const snapshot of snapshots) {
+    const days = groupDays(snapshot.nodes.filter(isStop).sort(compareTripNodes), snapshot.timeZone);
+    for (const [from, to] of itineraryPairs(days)) edges.add(`${from.id}:${to.id}`);
+  }
+  return routes.filter(route => edges.has(`${route.fromNodeId}:${route.toNodeId}`));
 }
 
 @Injectable()
@@ -64,17 +79,19 @@ export class OptimizerFacts {
       }
       if (!batch.length) break;
       const result = await this.map.getRoutes(batch, signal).catch(() => null);
-      if (!result || result.coverage?.status === 'not_configured') break;
+      if (!result) break;
       for (const place of result.places ?? []) places.set(place.nodeId, place);
       for (const route of result.facts) {
         if (!Number.isFinite(route.durationMinutes) || route.durationMinutes < 0) continue;
-        // Only measured edges enter the verified matrix. Mixed mode returns
-        // haversine estimates, which T1 can use without inflating coverage.
+        // Only measured edges enter the verified matrix. Retain their geometry
+        // until the solver has picked the candidate's directed legs.
         if (route.source === 'tencent_map') {
           const row = matrix[route.fromNodeId] ??= Object.create(null);
           row[route.toNodeId] = Math.ceil(route.durationMinutes);
+          if (route.polyline) routes.push(route);
         } else routes.push(route);
       }
+      if (result.coverage?.status === 'not_configured') break;
     }
     const travelMinutes: TravelTimeMatrix = matrix;
     const { weather, status } = await this.forecasts(days, places, snapshot.destination);

@@ -22,7 +22,7 @@ describe('ProviderCacheService version isolation', () => {
     ['tencent_map', 'transit_direction'],
     ['tencent_map', 'waypoint_order'],
     ['qweather', 'weather_daily_v1'],
-  ])('ignores unexpired legacy %s/%s facts and reuses v2 writes', async (provider, requestType) => {
+  ])('isolates %s/%s with v3 for directions only', async (provider, requestType) => {
     const input = { latitude: '31.2300', longitude: '121.4700' };
     const legacyKey = legacyHash(provider, requestType, input);
     const ttlMs = 24 * 60 * 60 * 1_000;
@@ -35,6 +35,8 @@ describe('ProviderCacheService version isolation', () => {
     };
     const cache = new ProviderCacheService({ providerCache } as never);
     const cacheKey = cache.key(provider, requestType, input);
+    const version = requestType.endsWith('_direction') ? 'v3' : 'v2';
+    expect(cacheKey).toBe(legacyHash(`${version}:${provider}`, requestType, input));
     expect(cacheKey).not.toBe(legacyKey);
     await expect(cache.get(cacheKey)).resolves.toBeNull();
 

@@ -195,7 +195,11 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     await db.trip.update({ where: { id: source.id }, data: { origin: 'custom', metadata: {} } });
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    collector.collect.mockImplementationOnce(async () => { await gate; return {}; });
+    const [a, b] = source.nodes;
+    const route = { fromNodeId: a.id, toNodeId: b.id, durationMinutes: 49, source: 'tencent_map',
+      confidence: 'high', polyline: [[a.latitude, a.longitude], [b.latitude, b.longitude]] };
+    const travelMinutes = { [a.id]: { [b.id]: 49 } };
+    collector.collect.mockImplementationOnce(async () => { await gate; return { travelMinutes, routes: [route] }; });
     budget.reserve.mockRejectedValueOnce(new Error('offline'));
     const { body } = await post('trips/' + source.id + '/optimize', { stream: true }).expect(201);
     expect(body.proof).toBeNull();
@@ -214,7 +218,12 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     });
     try { await stream.timeout(5000).expect(200); } finally { release(); }
     expect(received).toEqual(stages);
-    expect((await get(path(body)).expect(200)).body.proof).toBeTruthy();
+    const saved = (await get(path(body)).expect(200)).body;
+    expect(saved.proof).toBeTruthy();
+    expect(saved.proof).not.toHaveProperty('verificationFacts');
+    expect(saved.facts).toEqual({ routes: [route] });
+    const preview = await new OptimizationStore(db).forPreview(source.id, body.id, source.userId);
+    expect(preview.facts).toMatchObject({ travelMinutes, routes: [route] });
   }, 10_000);
 
   it('rechecks checkbox subsets in canonical order and rejects invalid or unsafe selections without a write', async () => {

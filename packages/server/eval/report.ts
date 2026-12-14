@@ -88,7 +88,7 @@ export function renderReport(run: Run) {
     ...(setup.missing.length ? ['缺少环境变量 ' + setup.missing.join('、') + '。', ''] : []),
     ...(!setup.validAI ? ['AI 环境不完整或模型不符，未启用网关。', ''] : []),
     '腾讯地图 P5 步行探针' + (probe?.ok ? '通过' : '未验证') + '。原始时长 ' + (probe?.rawMinutes ?? '—')
-      + ' 分钟，落库 ' + (probe?.minutes ?? '—') + ' 分钟，v2 独立键与二次缓存命中' + (probe?.versionedHit ? '已确认。' : '未确认。'),
+      + ' 分钟，落库 ' + (probe?.minutes ?? '—') + ' 分钟，v3 独立键与二次缓存命中' + (probe?.versionedHit ? '已确认。' : '未确认。'),
     setup.weatherRequested ? '和风天气逐日覆盖情况见下表。' : '和风天气未配置，未验证线上天气风险。',
     '',
     '## 验收指标',
@@ -124,7 +124,7 @@ export function renderReport(run: Run) {
       ? '　' + d.source + '，逐字引用 ' + d.quoted + '/' + d.rows + '，地图定位 ' + d.located + '/' + d.rows
         + '，地点顺序与原文时段' + (d.exact ? '匹配' : '不符') + '，无依据地点 ' + d.fabricated : '　未完成提取')),
     '',
-    '混合交通使用估算，实测边不含估算。缺少实测路线时，通勤列可能是距离估算或缺失坐标后的零值。周一闭馆取自样例约束。'
+    '混合交通优先使用腾讯路线，直线估算不计入实测路段。缺少实测路线时，通勤列可能是距离估算或缺失坐标后的零值。周一闭馆取自样例约束。'
       + '只有真实预报为不利天气时才要求出现 weather_exposure。三语调整分别使用平静原稿，不计作未请求的改动。',
     '',
     'AI_UNVERIFIED 表示缺少成功的 Responses 调用或完整用量。MAP_INCOMPLETE 表示实测路线不足。'

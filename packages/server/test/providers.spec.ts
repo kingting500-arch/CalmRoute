@@ -125,8 +125,9 @@ describe('external provider degradation', () => {
     expect(result.facts[0].durationMinutes).toBe(12);
   });
 
-  it('uses the shared 12 km/h urban estimate even with a legacy walking hint for mixed trips', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  it('uses the mixed 12 km/h estimate only after transit and driving both fail', async () => {
+    cache.get.mockResolvedValue(null);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
     const provider = new TencentMapProvider(new ConfigService({ TENCENT_MAP_KEY: 'server-only-secret' }), cache as never);
     const result = await provider.getRoutes([{
       fromNodeId: 'a', toNodeId: 'b', mode: 'walking', transportPreference: 'mixed',
@@ -136,8 +137,10 @@ describe('external provider degradation', () => {
       fromNodeId: 'a', toNodeId: 'b', durationMinutes: 51, distanceMeters: 10008, source: 'haversine', confidence: 'low',
     }]);
     expect(result.coverage.status).toBe('partial');
-    expect(cache.get).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/ws/direction/v1/transit', '/ws/direction/v1/driving',
+    ]);
+    expect(cache.put).not.toHaveBeenCalled();
   });
 
   it('geocodes and normalizes locations without coordinates before routing', async () => {

@@ -8,6 +8,7 @@ import {
 import { AnalysisService } from '../analysis/analysis.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { meaningful, OptimizerService } from './optimizer.service';
+import { itineraryRoutes } from './optimizer-facts';
 import { optimizationDiff } from './optimization-diff';
 import { describeConflicts } from './optimization-conflicts';
 import { OptimizationStore, optimizationView } from './optimization.store';
@@ -129,7 +130,7 @@ export class OptimizationChanges {
       .sort((a, b) => Number(b.code === 'attraction_closed') - Number(a.code === 'attraction_closed'));
     const blockers = valid ? [] : describeConflicts(context.before, conflicts.length ? conflicts
       : issues.length ? issues : [{ code: 'unchanged', nodeIds: [] }], locale, ids);
-    return { candidate, ops, proof, valid, blockers, comfortScore: trip.comfortScore };
+    return { candidate, ops, proof, valid, blockers, comfortScore: trip.comfortScore, facts: context.facts };
   }
 
   async preview(tripId: string, id: string, userId: string, request: PreviewOptimizationRequest): Promise<OptimizationPreview> {
@@ -142,11 +143,12 @@ export class OptimizationChanges {
 
   async apply(tripId: string, id: string, userId: string, request: ApplyOptimizationRequest): Promise<OptimizationChangeResponse> {
     const record = await this.store.get(tripId, id, userId);
-    const { candidate, ops, proof, comfortScore, valid, blockers } = await this.recheck(record, userId, request);
+    const { candidate, ops, proof, comfortScore, valid, blockers, facts } = await this.recheck(record, userId, request);
     if (!valid) throw new ConflictException({ message: blockers[0], valid, blockers, proof });
     const reasons = ops.length === record.appliedOps.length && isDeepStrictEqual(proof, record.proof)
       ? record.verifiedReasons : [summary(proof, record.locale)];
     const sourceRevision = request.expectedRevision;
+    const routes = itineraryRoutes(facts.routes ?? [], record.beforeSnapshot, candidate);
     const revision = sourceRevision + 1;
     return this.db.$transaction(async tx => {
       await writeSnapshot(tx, userId, sourceRevision, record.beforeSnapshot, candidate, proof.scoreAfter);
@@ -156,7 +158,8 @@ export class OptimizationChanges {
       } });
       const saved = await tx.tripOptimization.update({
         where: { id, tripId, userId, status: 'pending' },
-        data: { status: 'applied', acceptedAt: new Date(), appliedOps: json(ops), proof: json(proof),
+        data: { status: 'applied', acceptedAt: new Date(), appliedOps: json(ops),
+          proof: json(routes.length ? { ...proof, verificationFacts: { routes } } : proof),
           afterSnapshot: json(candidate), verifiedReasons: reasons, reasons },
       });
       return { optimization: optimizationView(saved), changeId: change.id, revision };

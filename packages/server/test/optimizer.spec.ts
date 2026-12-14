@@ -5,7 +5,7 @@ import type { TripNode } from '@prisma/client';
 import { AnalysisService, TripWithNodes } from '../src/analysis/analysis.service';
 import type { RouteRequest } from '../src/insights/providers/types';
 import { CpaAdapter } from '../src/planning/cpa.adapter';
-import { OptimizerFacts } from '../src/planning/optimizer-facts';
+import { itineraryRoutes, OptimizerFacts } from '../src/planning/optimizer-facts';
 import { OptimizerService } from '../src/planning/optimizer.service';
 import { PlanningQuotaError } from '../src/planning/quota-policy';
 
@@ -91,6 +91,24 @@ function setup(nodes: TripNode[], options: {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('12 end-to-end schedule pitfalls', () => {
+  it('keeps measured polylines alongside the matrix and selects only original and proposed legs', async () => {
+    const { trip, service, getRoutes } = setup(zigzag);
+    const polyline = [[30, 120], [30, 120.1]];
+    getRoutes.mockImplementationOnce(async pairs => ({
+      coverage: { status: 'complete' }, places: [],
+      facts: pairs.map(({ fromNodeId, toNodeId }) => ({
+        fromNodeId, toNodeId, durationMinutes: 15, source: 'tencent_map', confidence: 'high', polyline,
+      })),
+    }));
+    const { facts, before } = await service.prepare(trip);
+    expect(facts.travelMinutes).toMatchObject({ a: { b: 15, c: 15 }, b: { a: 15, c: 15 }, c: { a: 15, b: 15 } });
+    const [a, b, c] = before.nodes;
+    const candidate = { ...before, nodes: [a, { ...b, id: c.id }, { ...c, id: b.id }] };
+    const routes = itineraryRoutes(facts.routes!, before, candidate);
+    expect(routes.map(r => r.fromNodeId + r.toNodeId).sort()).toEqual(['ab', 'ac', 'bc', 'cb']);
+    for (const route of routes) expect(route.polyline).toEqual(polyline);
+  });
+
   it('01 removes a time overlap without shortening either visit', async () => {
     const { run } = setup([stop('a', '09:00', '10:30'), stop('b', '10:00', '11:00')]);
     const result = await run();

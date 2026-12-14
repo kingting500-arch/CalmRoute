@@ -126,6 +126,8 @@ export interface RouteFact {
   toNodeId: string;
   durationMinutes: number;
   distanceMeters?: number;
+  /** GCJ-02 [latitude, longitude] road coordinates, rounded to 5 decimals, at most 80 points. */
+  polyline?: Array<[number, number]>;
   source: 'tencent_map' | 'haversine';
   confidence: InsightConfidence;
 }
