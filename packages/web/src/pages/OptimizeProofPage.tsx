@@ -21,9 +21,9 @@ function method(result: TripOptimization, proof: CalmProof, recorded: boolean) {
   return result.progress.some(event => event.stage === 'ai_refining' && event.skipped) ? 'methodSkipped' : 'methodSolver';
 }
 
-function ProofSummary({ result, proof, recorded, calm, partial, state }: {
+function ProofSummary({ result, proof, recorded, calm, reasons, state }: {
   result: TripOptimization; proof: CalmProof; recorded: boolean; calm: boolean;
-  partial: boolean; state: 'ready' | 'checking' | 'failed' | 'invalid';
+  reasons: string[]; state: 'ready' | 'checking' | 'failed' | 'invalid';
 }) {
   const { t, locale } = useLocale();
   const [expanded, setExpanded] = useState(true);
@@ -39,12 +39,12 @@ function ProofSummary({ result, proof, recorded, calm, partial, state }: {
         <button className="collapse-proof" aria-label={t('proofTitle')} aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}><ChevronDown size={19} /></button>
       </div>
-      {calm ? <h2 className="calm"><Leaf size={21} />{t('calm')}</h2> : <h2>{checking ? t('rechecking') : headline}</h2>}
+      {calm ? <h2 className="calm"><Leaf size={21} />{t(reasons.length > 1 ? 'proofTitle' : 'calm')}</h2>
+        : <h2>{checking ? t('rechecking') : headline}</h2>}
       <div className="proof-details">
         {recorded && <p>{t('demoNote')}</p>}
-        {calm ? <p>{t('noGain')}</p> :
-          !partial && state === 'ready' && result.locale === locale &&
-            result.verifiedReasons.map((reason, i) => <p key={i}>{reason}</p>)}
+        {calm && (!reasons.length || result.engineSource !== 'no_significant_change') ? <p>{t('noGain')}</p> :
+          state === 'ready' && reasons.map((reason, i) => <p key={i}>{reason}</p>)}
         <div className="coverage">
           <span><Route size={15} />{t('coverage', { ratio })}</span>
           <span><CloudSun size={16} />{t('weatherStatus', { state: t('weather_' + proof.weatherCoverage) })}</span>
@@ -95,6 +95,7 @@ function Proposal({ result, proof, recorded, readOnly }: {
   const pending = !readOnly && status === 'pending' && !calm && !!afterSnapshot;
   const editable = pending && changes.length > 0 && !stale;
   const partial = selected.length !== changes.length;
+  const reasons = !partial && result.locale === locale ? result.verifiedReasons : preview.data?.verifiedReasons ?? [];
   const error = apply.error ?? preview.error;
   const conflict = error instanceof ApiError && error.status === 409 ? error : undefined;
   const invalid = preview.data?.valid === false;
@@ -105,7 +106,7 @@ function Proposal({ result, proof, recorded, readOnly }: {
   const disabled = !selected.length || state !== 'ready' || apply.isPending;
   return <>
     <ProofSummary result={result} proof={preview.data?.proof ?? proof} recorded={recorded} calm={calm}
-      partial={partial} state={state} />
+      reasons={reasons} state={state} />
     {(status === 'applied' || status === 'undone') && <p role="status" className="source">{t(status)}</p>}
     {!calm && afterSnapshot && <ProofComparison routes={routes} before={result.beforeSnapshot} after={afterSnapshot} ops={ops}
       changes={changes} selected={selected} toggle={editable ? toggle : undefined} busy={apply.isPending} />}

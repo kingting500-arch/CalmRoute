@@ -35,7 +35,8 @@ export class AuthController {
     assertBrowserMutation(request);
     const { token, user } = await this.authService.guest(sessionCookie(request), request.ip, dto.locale);
     const secure = process.env.NODE_ENV === 'production' || isHttps(request);
-    response.setHeader('Set-Cookie', `cr_sid=${token}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`);
+    const policy = secure ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
+    response.setHeader('Set-Cookie', `cr_sid=${token}; Path=/; Max-Age=${SESSION_SECONDS}; HttpOnly; ${policy}`);
     return { user, csrfHint: 'X-CalmRoute: 1' };
   }
 

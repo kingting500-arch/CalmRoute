@@ -88,6 +88,27 @@ it('previews each selection and applies final change IDs in proposal order, then
   expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
 });
 
+it('replaces the full preference explanation with the verified checkbox selection', async () => {
+  const result = proposal();
+  const full = 'Preference applied. Flexible stops start at 10:00 or later.';
+  const partial = 'Preference noted. The earliest flexible start is 09:00.';
+  vi.spyOn(api, 'preview').mockResolvedValue({ proof: result.proof!, valid: true, blockers: [], verifiedReasons: [partial] });
+  open({ ...result, verifiedReasons: [full] });
+  expect(await screen.findByText(full)).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('checkbox')[0]);
+  expect(await screen.findByText(partial)).toBeTruthy();
+  expect(screen.queryByText(full)).toBeNull();
+});
+
+it.each([['en', 'Preference noted'], ['zh-CN', '已考虑你的偏好'], ['zh-TW', '已考慮你的偏好']] as const)(
+  'shows the verified preference in %s even if the plan is unchanged', async (locale, reason) => {
+    rememberLocale(locale);
+    await i18next.changeLanguage(locale);
+    open({ ...proposal(), locale, engineSource: 'no_significant_change', appliedOps: [], verifiedReasons: [reason, '—'] });
+    expect((await screen.findByText(reason)).closest('.proof-summary')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+  });
+
 it('updates all four metrics for invalid selections and shows the exact localized blockers inline', async () => {
   rememberLocale('zh-TW');
   await i18next.changeLanguage('zh-TW');

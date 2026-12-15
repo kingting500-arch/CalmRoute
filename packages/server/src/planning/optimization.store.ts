@@ -8,6 +8,7 @@ import type { OptimizerService } from './optimizer.service';
 import { json } from './planning.service';
 import { optimizationDiff } from './optimization-diff';
 import { itineraryRoutes } from './optimizer-facts';
+import { parseOptimizePreference } from './preference-policy';
 
 type Preview = Awaited<ReturnType<OptimizerService['preview']>>;
 type Stage = OptStreamEvent['stage'];
@@ -27,8 +28,10 @@ function events(row: Pick<Row, 'progress' | 'updatedAt'>) {
 // not re-bill providers, update provider caches, or depend on process affinity.
 function proofData(row: Row) {
   if (!row.proof) return { proof: null, verificationFacts: undefined };
-  const { verificationFacts, ...proof } = row.proof as unknown as CalmProof & { verificationFacts?: ScheduleFacts };
-  return { proof: CalmProofSchema.parse(proof), verificationFacts };
+  const { verificationFacts, preference, ...proof } = row.proof as unknown as CalmProof & {
+    verificationFacts?: ScheduleFacts; preference?: string;
+  };
+  return { proof: CalmProofSchema.parse(proof), verificationFacts, preference };
 }
 
 export function optimizationView(row: Row): TripOptimization {
@@ -60,7 +63,8 @@ export class OptimizationStore {
   async forPreview(tripId: string, id: string, userId: string) {
     const row = await this.db.tripOptimization.findFirst({ where: { id, tripId, userId } });
     if (!row) throw new NotFoundException('找不到这份优化方案');
-    return { record: optimizationView(row), facts: proofData(row).verificationFacts };
+    const { verificationFacts, preference } = proofData(row);
+    return { record: optimizationView(row), facts: verificationFacts, preference };
   }
 
   async get(tripId: string, id: string, userId: string) {
@@ -88,7 +92,8 @@ export class OptimizationStore {
     client: Prisma.TransactionClient = this.db) {
     const tripId = before.tripId;
     const idempotencyKey = options.idempotencyKey ?? randomUUID();
-    const requested = options.pace ?? before.metadata?.pace ?? 'balanced';
+    const pref = parseOptimizePreference(options.preference);
+    const requested = pref.relaxedBias && options.pace !== 'compact' ? 'relaxed' : options.pace ?? before.metadata?.pace;
     const pace = requested === 'packed' || requested === 'compact' ? 'compact' : requested === 'relaxed' ? 'relaxed' : 'balanced';
     const locale = options.locale ?? 'zh-CN';
     const history = [event('reading')];
@@ -125,7 +130,8 @@ export class OptimizationStore {
           ],
         };
         const saved = await client.tripOptimization.update({ where, data: {
-          afterSnapshot: json(result.candidate), engineSource: result.source, proof: json({ ...result.proof, verificationFacts }),
+          afterSnapshot: json(result.candidate), engineSource: result.source,
+          proof: json({ ...result.proof, verificationFacts, ...(pref.raw ? { preference: pref.raw } : {}) }),
           appliedOps: json(result.ops), reasons: result.reasons, verifiedReasons: result.reasons,
           progress: json([...history, event('done')]),
         } });

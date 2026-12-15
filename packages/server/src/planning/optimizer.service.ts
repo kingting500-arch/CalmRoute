@@ -14,10 +14,12 @@ import { solverCandidate } from './solver';
 import { OptimizationStore, ReportStage } from './optimization.store';
 import { demoRouteFacts } from './demo-fixtures';
 import { optimizationDiff } from './optimization-diff';
+import { buildPreferenceReason, evaluatePreferenceFit, ParsedPreference, parseOptimizePreference, unsafeMorningMove } from './preference-policy';
 
 export type OptimizeOptions = OptimizeRequest;
 
 export interface ScheduleContext {
+  pref: ParsedPreference;
   demo?: boolean;
   before: TripSnapshot;
   baseline: ReturnType<typeof evaluateSchedule>;
@@ -72,8 +74,14 @@ function routeRegression({ before, facts, baseline }: ScheduleContext, after: Tr
   }
 }
 
-export function meaningful(proof: CalmProof) {
-  return proof.scoreDelta > 0 || proof.blockedCountAfter < proof.blockedCountBefore || proof.commuteMinutesSaved > 0;
+function preferenceScore({ before, pref, facts }: ScheduleContext, candidate: TripSnapshot) {
+  return pref.lateStart || pref.afternoonRest ? evaluatePreferenceFit(before, candidate, pref, facts).score : 0;
+}
+
+// Only called after inspect has ruled out regressions and blockers.
+export function meaningful(proof: CalmProof, context: ScheduleContext, candidate: TripSnapshot) {
+  return proof.scoreDelta > 0 || proof.blockedCountAfter < proof.blockedCountBefore || proof.commuteMinutesSaved > 0
+    || preferenceScore(context, candidate) > preferenceScore(context, context.before);
 }
 
 export type VerificationIssue = { code: 'route' | 'commute' | 'backtracking' | 'comfort' | 'day' | 'start' | 'meal' | 'missing'; nodeIds: string[] };
@@ -88,14 +96,18 @@ export class OptimizerService {
     private readonly store?: OptimizationStore,
   ) {}
 
-  async prepare(trip: TripWithNodes, pace?: OptimizeOptions['pace'], savedFacts?: ScheduleFacts): Promise<ScheduleContext> {
+  async prepare(trip: TripWithNodes, pace?: OptimizeOptions['pace'], savedFacts?: ScheduleFacts,
+    preference?: string): Promise<ScheduleContext> {
     const before = this.analysis.toSnapshot(trip);
-    const requested = pace ?? before.metadata?.pace;
+    const pref = parseOptimizePreference(preference);
+    if (pace === 'compact') pref.relaxedBias = false;
+    const requested = pref.relaxedBias ? 'relaxed' : pace ?? before.metadata?.pace;
     const normalized = requested === 'compact' || requested === 'packed' ? 'packed' : requested === 'relaxed' ? 'relaxed' : 'balanced';
-    before.metadata = { ...before.metadata, pace: normalized };
+    before.metadata = { ...before.metadata, pace: normalized,
+      ...(pref.lateStart && before.metadata?.lateStart === undefined ? { lateStart: true } : {}) };
     const facts = savedFacts ?? (trip.origin === 'demo' ? demoRouteFacts(before) : await this.collector.collect(before));
     const baseline = evaluateSchedule(before, facts);
-    return { before, baseline, facts, demo: trip.origin === 'demo' || before.metadata.planningSource === 'demo' };
+    return { before, baseline, facts, pref, demo: trip.origin === 'demo' || before.metadata.planningSource === 'demo' };
   }
 
   inspect(context: ScheduleContext, candidate: TripSnapshot, source: CalmProof['engineSource'], local = false) {
@@ -108,6 +120,8 @@ export class OptimizerService {
     if (proof.backtrackIndexAfter > proof.backtrackIndexBefore) issues.push({ code: 'backtracking', nodeIds: [] });
     const route = routeRegression(context, candidate, proof);
     if (route) issues.push({ code: 'route', nodeIds: route });
+    const earlyMove = unsafeMorningMove(before, candidate, context.pref, facts);
+    if (earlyMove) issues.push({ code: 'start', nodeIds: [earlyMove] });
     const existing = new Map(before.nodes.map(node => [node.id, node]));
     const floors = new Map([...groupDays(before.nodes, before.timeZone)].map(([date, day]) => [date, departureFloor(before, day)]));
     for (const node of candidate.nodes) {
@@ -207,35 +221,45 @@ export class OptimizerService {
 
   async preview(trip: TripWithNodes, options: OptimizeOptions, report?: ReportStage) {
     await report?.('routing');
-    const context = await this.prepare(trip, options.pace);
-    const { before, baseline, facts } = context;
+    const context = await this.prepare(trip, options.pace, undefined, options.preference);
+    const { before, baseline, facts, pref } = context;
     const locale = options.locale ?? 'zh-CN';
     await report?.('solving');
-    const deterministic = this.verifyOps(context, solverCandidate(before, facts), 'solver');
-    const solver = deterministic && meaningful(deterministic.proof) ? deterministic : null;
+    const deterministic = this.verifyOps(context, solverCandidate(before, facts, pref), 'solver');
+    const solver = deterministic && meaningful(deterministic.proof, context, deterministic.candidate) ? deterministic : null;
 
     await report?.('ai_refining', context.demo || !this.cpa.configured);
     const { value, info } = await this.suggest(context, 'primary', optimizeInstructions,
-      { ...modelContext(before, facts, baseline.pitfalls, solver?.ops ?? [], locale), preference: options.preference?.trim() }, payload => {
+      { ...modelContext(before, facts, baseline.pitfalls, solver?.ops ?? [], locale), preference: pref.raw || undefined }, payload => {
         const result = this.verifyOps(context, decodeOps(before, payload.ops), 'llm_verified');
-        if (!result || !meaningful(result.proof)) return null;
+        if (!result || !meaningful(result.proof, context, result.candidate)) return null;
         return { ...result, ...verifiedReasons(payload, result.proof, locale, before.nodes.map(node => node.title)) };
       }, locale, 'optimize', trip.userId);
     await report?.('verifying');
     const addsWarning = value && solver && value.pitfalls.some(item =>
       (item.category === 'rest_window' || item.category === 'day_overload')
       && !solver.pitfalls.some(p => p.category === item.category && p.date === item.date));
-    const winner = value && (!solver || (!addsWarning && value.proof.scoreAfter >= solver.proof.scoreAfter * 0.97)) ? value : solver;
+    let winner = value && (!solver || (!addsWarning && value.proof.scoreAfter >= solver.proof.scoreAfter * 0.97)) ? value : solver;
+    if (value && solver && (pref.lateStart || pref.afternoonRest)) {
+      const threshold = Math.max(value.proof.scoreAfter, solver.proof.scoreAfter) * 0.97;
+      const difference = preferenceScore(context, value.candidate) - preferenceScore(context, solver.candidate);
+      if (difference !== 0) {
+        const better = difference > 0 ? value : solver;
+        if (better.proof.scoreAfter >= threshold) winner = better;
+      }
+    }
     const { ops, changes } = optimizationDiff(before, winner?.candidate ?? before, locale);
     const candidate = applyOptimizeOps(before, ops, facts);
     const proof = verifyScheduleCandidate(before, candidate, facts, winner?.proof.engineSource ?? 'no_significant_change').proof;
     const explanation = value && winner === value
       ? { reasons: value.reasons, explanationSource: value.explanationSource }
       : { reasons: [summary(proof, locale)], explanationSource: 'deterministic' };
+    const reasons = pref.raw ? [buildPreferenceReason(before, candidate, pref, locale, facts), ...explanation.reasons]
+      : explanation.reasons;
     return {
       tripId: trip.id, expectedRevision: before.revision, source: proof.engineSource, proof,
       before: baseline, after: winner ? evaluateSchedule(candidate, facts) : baseline,
-      ops, changes, candidate, facts, ...explanation, ...info,
+      ops, changes, candidate, facts, reasons, verifiedReasons: reasons, explanationSource: explanation.explanationSource, ...info,
       ...(value && value !== winner ? { aiDegradedReason: 'MODEL_BELOW_SOLVER' } : {}),
     };
   }

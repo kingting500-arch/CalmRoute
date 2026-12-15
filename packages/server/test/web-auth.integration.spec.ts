@@ -91,14 +91,15 @@ describe('web guest sessions (real JWT and Passport guard)', () => {
     expect(db.user.create).not.toHaveBeenCalled();
   });
 
-  it('uses Secure for forwarded HTTPS or production, including replacement of an invalid cookie', async () => {
+  it('partitions guest cookies on forwarded HTTPS or production, including replacement of an invalid cookie', async () => {
+    const secure = /^cr_sid=[^;]+; Path=\/; Max-Age=604800; HttpOnly; SameSite=None; Secure; Partitioned$/;
     const first = await guest().set('X-CalmRoute', '1').set('X-Forwarded-Proto', 'https')
       .set('Origin', 'https://trip.test').set('Cookie', 'cr_sid=invalid').expect(201);
     expect(first.body.user.locale).toBe('zh-CN');
-    expect(first.headers['set-cookie'][0]).toContain('; Secure');
+    expect(first.headers['set-cookie'][0]).toMatch(secure);
     vi.stubEnv('NODE_ENV', 'production');
     const second = await guest().set('X-CalmRoute', '1').expect(201);
-    expect(second.headers['set-cookie'][0]).toContain('; Secure');
+    expect(second.headers['set-cookie'][0]).toMatch(secure);
     expect(db.user.update).not.toHaveBeenCalled();
   });
 

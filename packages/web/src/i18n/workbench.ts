@@ -76,7 +76,7 @@ export const workbenchMessages = {
   wbRelaxed: ['稳妥', '穩妥', 'Relaxed'],
   wbBalanced: ['均衡', '均衡', 'Balanced'],
   wbCompact: ['大胆', '大膽', 'Compact'],
-  wbPreference: ['偏好（选填），如尽量不早起', '偏好（選填），例如盡量不早起', 'Optional AI preference, e.g. start later'],
+  wbPreference: ['偏好（选填），如尽量不早起', '偏好（選填），例如盡量不早起', 'Optional preference, e.g. start later'],
   wbSampleHint: ['示例使用固定路程，跳过 AI 精修。', '範例使用固定路程，略過 AI 微調。', 'Fixed travel times. AI refinement is skipped.'],
   wbAdjust: ['局部调整', '局部調整', 'Adjust'],
   wbLater: ['晚点出门', '晚點出門', 'Start later'],

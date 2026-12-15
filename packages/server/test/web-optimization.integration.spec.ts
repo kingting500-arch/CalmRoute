@@ -226,6 +226,28 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     expect(preview.facts).toMatchObject({ travelMinutes, routes: [route] });
   }, 10_000);
 
+  it('recomputes preference evidence for an equal-score subset through preview, apply and reload', async () => {
+    const { trip: source } = await clone();
+    const tripId = source.id;
+    await db.tripNode.deleteMany({ where: { tripId } });
+    await db.tripNode.createMany({ data: ['2026-12-14', '2026-12-15'].map(date => ({
+      tripId, type: 'ATTRACTION', title: 'Lake walk', startTime: new Date(date + 'T09:00:00+08:00'),
+      endTime: new Date(date + 'T10:00:00+08:00'),
+    })) });
+    const { body } = await post('trips/' + tripId + '/optimize', { locale: 'en', preference: 'sleep in' }).expect(201);
+    expect(body.proof).toMatchObject({ scoreDelta: 0, blockedCountAfter: 0, engineSource: 'solver' });
+    expect(body.verifiedReasons[0]).toMatch(/Preference applied.*10:00/);
+    expect(body.changes).toHaveLength(2);
+    const changeIds = [body.changes[0].id];
+    const preview = (await post(path(body) + '/preview', { changeIds }).expect(201)).body;
+    expect(preview.valid).toBe(true);
+    expect(preview.verifiedReasons[0]).toMatch(/Preference noted.*09:00/);
+    const applied = (await post(path(body) + '/apply', { expectedRevision: 1, changeIds }).expect(201)).body.optimization;
+    expect(applied.verifiedReasons[0]).toBe(preview.verifiedReasons[0]);
+    expect(applied.reasons).toEqual(applied.verifiedReasons);
+    expect((await get(path(body)).expect(200)).body.verifiedReasons).toEqual(applied.verifiedReasons);
+  });
+
   it('rechecks checkbox subsets in canonical order and rejects invalid or unsafe selections without a write', async () => {
     const { optimization } = await clone('chengdu-1d-foodie');
     const url = path(optimization) + '/apply';

@@ -6,6 +6,7 @@ import {
   groupDays, isBuffer, isCommute, isLocked, isStop, minuteOfDay, parseClock, transferBuffer, travelMinutes,
 } from './schedule-utils';
 import { solveOrder, TimeWindowRoute } from './solver-search';
+import { afternoon, evaluatePreferenceFit, ParsedPreference, unsafeMorningMove } from './preference-policy';
 
 const minute = 60_000;
 const start = (node: TripNode) => Date.parse(node.startTime) / minute;
@@ -46,6 +47,7 @@ function backupOps(nodes: TripNode[], visits: TripNode[]): OptimizeOp[] | undefi
 
 interface Window {
   node: TripNode;
+  lunch: boolean;
   open: number;
   close: number;
   middle: TripNode[];
@@ -58,12 +60,13 @@ interface Timing {
 
 /** Work in absolute minutes. Local hours constrain visits, and an early
  * departure tomorrow can still bound the final stop tonight. */
-function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
-  predecessor: Map<string, string>, nextDeparture?: TripNode) {
+function* dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
+  predecessor: Map<string, string>, nextDeparture?: TripNode, pref?: ParsedPreference, allowMorning = false) {
   const { nodes, timeZone, metadata } = day;
   const midnight = Math.floor(start(nodes[0])) - minuteOfDay(nodes[0].startTime, timeZone);
   const family = metadata?.travelerProfile === 'family';
-  const early = midnight + departureFloor(day, []);
+  const early = midnight + (pref?.lateStart ? pref.minStartMinute ?? 600 : departureFloor(day, []));
+  const timingPreference = pref?.lateStart || pref?.afternoonRest;
   const late = midnight + (family ? 1200 : 1260);
   const padding = { relaxed: 20, balanced: 10, packed: 0 }[metadata?.pace ?? 'balanced'];
   const blocks: number[][] = [];
@@ -82,7 +85,7 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
     // Opening hours, the original day's departure floor and meal windows
     // remain binding even if the preferred rest hours have to be relaxed.
     slots.push({
-      node, middle,
+      node, middle, lunch: meal?.open === 660,
       open: fixed(node) ? start(node) : midnight + Math.max(floor, parseClock(node.metadata.openTime) ?? 0, meal?.open ?? 0),
       close: fixed(node) ? finish(node) : midnight + Math.min(parseClock(node.metadata.closeTime) ?? 1439,
         meal ? Math.min(meal.close, meal.latestStart + duration(node)) : Infinity),
@@ -91,12 +94,16 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
   }
   const travel = slots.map(from => slots.map(to =>
     travelMinutes(from.node, to.node, facts, metadata?.preferredTransport)));
+  const hasLunch = slots.some(slot => slot.lunch);
+  const windowStart = midnight + afternoon.start, windowEnd = midnight + afternoon.end;
 
-  function transition(softHours: boolean, times?: Map<string, Timing>, paced = false, mealBreaks = false): TimeWindowRoute['visit'] {
+  function transition(softHours: boolean, preferLunch: boolean, times?: Map<string, Timing>,
+    paced = false, mealBreaks = false, restMinutes = 0): TimeWindowRoute['visit'] {
     let activeMinutes = 0;
+    let afterLunch = !hasLunch, rested = false;
     const breaksDue = new Set([690, 1050]);
     return (slot, fromIndex, toIndex, end) => {
-      const { node: to, open, close } = slots[toIndex];
+      const { node: to, open, close, lunch } = slots[toIndex];
       const from = fromIndex === undefined ? undefined : slots[fromIndex].node;
       const travelTime = fromIndex === undefined ? 0 : travel[fromIndex][toIndex];
       // A missing route is not a shortcut. Keep existing unknown legs but
@@ -106,7 +113,8 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
       if (gap.some(item => isCommute(item) && isLocked(item)) && (fromIndex !== slot - 1 || toIndex !== slot)) return;
       const reserve = from ? transferBuffer(from, 'after') + transferBuffer(to, 'before') : 0;
       let cursor = end;
-      let implicit = gap.some(isCommute) ? 0 : travelTime ?? 0;
+      const explicitTravel = gap.some(isCommute);
+      let implicit = explicitTravel ? 0 : travelTime ?? 0;
       let breaks = 0;
       for (const item of gap) {
         if (isBuffer(item) && transferBuffer(to, 'before')) {
@@ -123,10 +131,15 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
           times?.set(item.id, { start: cursor, end: cursor + length, leg });
           cursor += length;
         }
-        if (!isCommute(item) && !isBuffer(item)) breaks += duration(item);
+        if (!isCommute(item) && !isBuffer(item)) {
+          breaks += duration(item);
+          if (afterLunch && Math.min(cursor, windowEnd) - Math.max(cursor - duration(item), windowStart) >= afternoon.minimum) rested = true;
+        }
       }
       cursor = Math.max(cursor + implicit, end + (travelTime ?? 0) + reserve + breaks);
       const meal = to.type === NodeType.DINING;
+      // Use the verifier's unlocated-leg reserve only when measuring a gap.
+      const freeFrom = Math.max(cursor + (travelTime == null && !explicitTravel ? 30 : 0), windowStart);
       if (paced && from && !fixed(to)) {
         let rest = !meal && activeMinutes + duration(to) > 240 ? 30 : 0;
         if (mealBreaks) {
@@ -138,10 +151,22 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
         }
         cursor += Math.max(padding, rest);
       }
-      const at = Math.max(open, cursor, softHours && !fixed(to) ? early : -Infinity);
+      if (restMinutes && !rested && afterLunch && !meal && !fixed(to) && fromIndex !== undefined
+        && (end >= midnight + 750 || slots[fromIndex].lunch)
+        && Math.max(cursor, open) < windowEnd && freeFrom + afternoon.minimum <= windowEnd) {
+        if (freeFrom + restMinutes > windowEnd) return;
+        cursor = Math.max(cursor, freeFrom + restMinutes);
+      }
+      const protectAfternoon = timingPreference && !allowMorning && !meal && !fixed(to) && start(to) >= midnight + 750;
+      const at = Math.max(open, cursor, softHours && !fixed(to) ? early : -Infinity,
+        protectAfternoon ? midnight + 750 : -Infinity);
       const until = at + duration(to);
+      if (lunch && preferLunch && !slot && toIndex > 0) return;
+      if (lunch && !fixed(to) && (preferLunch || (paced && timingPreference)) && until > midnight + 840) return;
       if (until > close || (softHours && !fixed(to) && until > late)) return;
       if (times) {
+        if (afterLunch && from && Math.min(at, windowEnd) - freeFrom >= afternoon.minimum) rested = true;
+        if (lunch) afterLunch = true;
         if (!fixed(to)) times.set(to.id, { start: at, end: until });
         if (meal || breaks > 0 || at - end >= 30) activeMinutes = 0;
         if (!meal) activeMinutes += duration(to);
@@ -150,9 +175,10 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
     };
   }
 
-  function retime(order: number[], softHours: boolean, paced: boolean, begin: number, mealBreaks: boolean) {
+  function retime(order: number[], softHours: boolean, preferLunch: boolean, begin: number,
+    paced: boolean, mealBreaks: boolean, restMinutes: number) {
     const times = new Map<string, Timing>();
-    const visit = transition(softHours, times, paced, mealBreaks);
+    const visit = transition(softHours, preferLunch, times, paced, mealBreaks, restMinutes);
     let end = begin;
     for (let i = 0; i < order.length; i++) {
       const result = visit(i, order[i - 1], order[i], end);
@@ -168,40 +194,67 @@ function dayRoute(day: TripSnapshot, facts: ScheduleFacts, floor: number,
     }
     return times;
   }
-  function place(order: number[], softHours: boolean) {
-    for (const [paced, mealBreaks] of [[true, true], [true, false], [false, false]]) {
-      // Preserve the original departure where possible. If an anchor is
-      // tight, move it earlier only as much as the time window requires.
-      const attemptAt = (begin: number) => retime(order, softHours, paced, begin, mealBreaks);
-      let high = start(nodes[0]), low = Math.min(high, midnight + floor);
-      const preferred = attemptAt(high);
-      if (preferred) return preferred;
-      let best = attemptAt(low);
-      if (!best) continue;
+  const passes: [boolean, boolean, number][] = pref?.afternoonRest
+    ? [[true, true, pref.restMinutes], [true, true, afternoon.minimum], [true, false, afternoon.minimum],
+      [false, false, pref.restMinutes], [false, false, afternoon.minimum],
+      [true, false, 0], [false, false, 0]]
+    : [[true, true, 0], [true, false, 0], [false, false, 0]];
+  function place(order: number[], softHours: boolean, preferLunch: boolean) {
+    const desired = pref?.lateStart ? Math.max(start(nodes[0]), early) : start(nodes[0]);
+    // A leading fixed booking can precede the first flexible start.
+    const begin = fixed(nodes[0]) ? start(nodes[0]) : desired;
+    function latest(attempt: (at: number) => Map<string, Timing> | undefined) {
+      let high = begin, low = Math.min(high, midnight + floor);
+      const preferred = attempt(high);
+      if (preferred) return { at: high, times: preferred };
+      let times = attempt(low);
+      if (!times) return;
       while (high - low > 1) {
         const pivot = Math.floor((low + high) / 2);
-        const attempt = attemptAt(pivot);
-        if (attempt) { best = attempt; low = pivot; }
+        const result = attempt(pivot);
+        if (result) { times = result; low = pivot; }
         else high = pivot;
       }
-      return best;
+      return { at: low, times };
+    }
+    // First find the latest start that fits the hard windows alone. An early
+    // closing time must not discard a feasible break later in the day.
+    const hardStart = pref?.lateStart && !softHours
+      ? latest(at => retime(order, false, preferLunch, at, false, false, 0))?.at : undefined;
+    if (pref?.lateStart && !softHours && hardStart === undefined) return;
+    for (const [paced, mealBreaks, restMinutes] of passes) {
+      // Preserve the original departure where possible. If an anchor is
+      // tight, move it earlier only as much as the time window requires.
+      const attemptAt = (at: number) => retime(order, softHours, preferLunch, at, paced, mealBreaks, restMinutes);
+      const times = hardStart === undefined ? latest(attemptAt)?.times : attemptAt(hardStart);
+      if (times) return times;
     }
   }
   const original = slots.map(slot => slot.node);
   const preserveIndices = original.map((_, i) => i);
   for (const softHours of [true, false]) {
-    const order = solveOrder({ blocks, start: midnight, visit: transition(softHours) }, unlocked);
-    if (!order) continue;
-    const times = place(order, softHours);
-    if (!times) continue;
-    const reordered = order.some((index, pos) => index !== pos);
-    const fallbackTimes = reordered ? place(preserveIndices, softHours) : undefined;
-    return {
-      original,
-      ordered: order.map(i => original[i]),
-      times,
-      preserve: fallbackTimes ? { original, ordered: original, times: fallbackTimes } : undefined,
-    };
+    for (const preferLunch of timingPreference && hasLunch ? [true, false] : [false]) {
+      const order = solveOrder({ blocks, start: midnight, visit: transition(softHours, preferLunch) }, unlocked);
+      if (!order) continue;
+      const variants = [order];
+      if (order.some((index, pos) => index !== pos)) variants.push(preserveIndices);
+      // The cheapest permutation can increase backtracking. Try moving just
+      // lunch ahead of a long morning visit, without crossing any anchor.
+      if (preferLunch) {
+        const lunch = slots.findIndex(slot => slot.lunch);
+        const block = blocks.find(indices => indices.includes(lunch))!;
+        for (let i = lunch - 1; i >= Math.max(1, block[0]); i--) {
+          const earlier = [...preserveIndices];
+          earlier.splice(i, 0, ...earlier.splice(lunch, 1));
+          variants.push(earlier);
+        }
+      }
+      for (const indices of variants) {
+        const times = place(indices, softHours, preferLunch);
+        if (times) yield { original, ordered: indices.map(i => original[i]), times };
+      }
+      if (!timingPreference) return;
+    }
   }
 }
 
@@ -260,23 +313,24 @@ function rankedAttractions(day: TripSnapshot, facts: ScheduleFacts, removed: Tri
   }).sort((a, b) => a.rank - b.rank || b.detour - a.detour || duration(b.node) - duration(a.node));
 }
 
-function solveDay(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripNode): OptimizeOp[] {
+function solveDay(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripNode, pref?: ParsedPreference): OptimizeOp[] {
   const { nodes, startDate } = day;
   const baseline = evaluateSchedule(day, facts);
+  const active = pref?.lateStart || pref?.afternoonRest;
+  const initialFit = active ? evaluatePreferenceFit(day, day, pref, facts).score : 0;
   const blocked = baseline.pitfalls.some(item => item.severity === 'blocking');
   const floor = departureFloor(day, nodes);
   const stops = nodes.filter(isStop);
   if (nextDeparture) stops.push(nextDeparture);
   const predecessor = new Map(stops.slice(1).map((node, i) => [node.id, stops[i].id]));
-  function propose(removed: TripNode[]) {
+  function propose(removed: TripNode[], allowMorning = false) {
     const backup = backupOps(nodes, removed);
     if (!backup) return;
     const available = applyOptimizeOps(day, backup, facts);
     const stopCount = available.nodes.filter(isStop).length;
     if (!stopCount) return;
-    const route = dayRoute(available, facts, floor, predecessor, nextDeparture);
-    if (!route) return;
-    for (const variant of route.preserve ? [route, route.preserve] : [route]) {
+    let best: { ops: OptimizeOp[]; result: typeof baseline; fit: number } | undefined;
+    for (const variant of dayRoute(available, facts, floor, predecessor, nextDeparture, pref, allowMorning)) {
       const advance: OptimizeOp[] = [];
       variant.original.forEach((node, slot) => {
         const target = variant.times.get(variant.ordered[slot].id);
@@ -290,13 +344,17 @@ function solveDay(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripN
           if (attempt === 'advance') reorder.unshift(...advance);
           const moved = applyOptimizeOps(available, reorder, facts);
           const timing = timingOps(moved, variant.times);
-          const result = evaluateSchedule(applyOptimizeOps(moved, timing, facts), facts);
+          const candidate = applyOptimizeOps(moved, timing, facts);
+          if (allowMorning && pref && unsafeMorningMove(day, candidate, pref, facts)) break;
+          const result = evaluateSchedule(candidate, facts);
+          const fit = active ? evaluatePreferenceFit(day, candidate, pref, facts).score : 0;
           if (!result.pitfalls.some(item => item.severity === 'blocking')
             && (stopCount <= 1 || result.routingCoverageRatio >= baseline.routingCoverageRatio)
             && result.score >= baseline.score && result.commuteMinutes <= baseline.commuteMinutes
             && result.backtrackIndex <= baseline.backtrackIndex && (result.score > baseline.score
-              || result.commuteMinutes < baseline.commuteMinutes || nextDeparture || blocked)) {
-            return { ops: [...backup, ...reorder, ...timing], result };
+              || result.commuteMinutes < baseline.commuteMinutes || nextDeparture || blocked || fit > initialFit)) {
+            if (!best || fit > best.fit) best = { ops: [...backup, ...reorder, ...timing], result, fit };
+            if (!active || fit === 0) return best;
           }
           break;
         } catch (error) {
@@ -304,9 +362,10 @@ function solveDay(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripN
         }
       }
     }
+    return best;
   }
   const removed = nodes.filter(node => closed(node, startDate, facts));
-  const primary = propose(removed);
+  const primary = propose(removed) ?? (blocked && pref?.lateStart ? propose(removed, true) : undefined);
   if (!blocked) return primary?.ops ?? [];
 
   // On an already blocked day one sightseeing stop over the pace limit,
@@ -336,14 +395,14 @@ function solveDay(day: TripSnapshot, facts: ScheduleFacts, nextDeparture?: TripN
   return primary?.ops ?? [];
 }
 
-export function solverCandidate(before: TripSnapshot, facts: ScheduleFacts): OptimizeOp[] {
+export function solverCandidate(before: TripSnapshot, facts: ScheduleFacts, pref?: ParsedPreference): OptimizeOp[] {
   const days = [...groupDays([...before.nodes].sort(compareTripNodes), before.timeZone)];
   const ops: OptimizeOp[] = [];
   for (const [i, [date, nodes]] of days.entries()) {
     const day = { ...before, startDate: date, endDate: date, nodes };
     const next = days[i + 1]?.[1].find(isStop);
     const departure = next && isLocked(next) && next.type === NodeType.TRANSPORT && next.metadata.anchorKind !== 'arrival';
-    ops.push(...solveDay(day, facts, departure ? next : undefined));
+    ops.push(...solveDay(day, facts, departure ? next : undefined, pref));
   }
   // A cross-day conflict must not escape the solver, even provisionally.
   try {

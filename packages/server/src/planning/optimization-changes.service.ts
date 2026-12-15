@@ -14,6 +14,7 @@ import { describeConflicts } from './optimization-conflicts';
 import { OptimizationStore, optimizationView } from './optimization.store';
 import { json } from './planning.service';
 import { summary } from './optimizer-model';
+import { buildPreferenceReason } from './preference-policy';
 
 function selection(record: TripOptimization, { changeIds, selectedOpIndices: indices }: ApplyOptimizationRequest) {
   const ops = record.appliedOps;
@@ -101,7 +102,8 @@ export class OptimizationChanges {
   constructor(private readonly db: PrismaService, private readonly analysis: AnalysisService,
     private readonly optimizer: OptimizerService, private readonly store: OptimizationStore) {}
 
-  private async recheck(record: TripOptimization, userId: string, request: ApplyOptimizationRequest, preview?: { facts?: ScheduleFacts }) {
+  private async recheck(record: TripOptimization, userId: string, request: ApplyOptimizationRequest,
+    preference?: string, preview?: { facts?: ScheduleFacts }) {
     if (!record.proof || !record.afterSnapshot || record.status !== 'pending' || record.expectedRevision !== request.expectedRevision) {
       throw new ConflictException('优化方案未就绪、已使用或版本已过期');
     }
@@ -111,7 +113,7 @@ export class OptimizationChanges {
     if (preview && !preview.facts && trip.origin !== 'demo') throw new ConflictException('旧方案缺少核验数据，请重新优化');
     // Preview reuses the exact proposal matrix. Only apply refreshes external
     // facts, and does so before acquiring the revision-fenced write transaction.
-    const context = await this.optimizer.prepare(trip, record.pace, preview?.facts);
+    const context = await this.optimizer.prepare(trip, record.pace, preview?.facts, preference);
     const source = record.engineSource === 'llm_verified' ? 'llm_verified' : 'solver';
     const locale = request.locale ?? record.locale;
     const ids = ops.flatMap(op => 'nodeId' in op ? [op.nodeId] : []);
@@ -125,28 +127,32 @@ export class OptimizationChanges {
     }
     const result = this.optimizer.inspect(context, candidate, source);
     const { proof, hardViolations, issues } = result;
-    const valid = result.valid && ops.length > 0 && meaningful(proof) && record.engineSource !== 'no_significant_change';
+    const valid = result.valid && ops.length > 0 && meaningful(proof, context, candidate) && record.engineSource !== 'no_significant_change';
     const conflicts = hardViolations.map(({ category: code, nodeIds, date }) => ({ code, nodeIds, date }))
       .sort((a, b) => Number(b.code === 'attraction_closed') - Number(a.code === 'attraction_closed'));
     const blockers = valid ? [] : describeConflicts(context.before, conflicts.length ? conflicts
       : issues.length ? issues : [{ code: 'unchanged', nodeIds: [] }], locale, ids);
-    return { candidate, ops, proof, valid, blockers, comfortScore: trip.comfortScore, facts: context.facts };
+    const preferenceReason = valid && preference
+      ? buildPreferenceReason(context.before, candidate, context.pref, preview ? locale : record.locale, context.facts) : undefined;
+    return { candidate, ops, proof, valid, blockers, comfortScore: trip.comfortScore, facts: context.facts, preferenceReason };
   }
 
   async preview(tripId: string, id: string, userId: string, request: PreviewOptimizationRequest): Promise<OptimizationPreview> {
-    const { record, facts } = await this.store.forPreview(tripId, id, userId);
-    const { proof, valid, blockers } = await this.recheck(record, userId, {
+    const { record, facts, preference } = await this.store.forPreview(tripId, id, userId);
+    const { proof, valid, blockers, preferenceReason } = await this.recheck(record, userId, {
       ...request, expectedRevision: record.expectedRevision,
-    }, { facts });
-    return { proof, valid, blockers };
+    }, preference, { facts });
+    return { proof, valid, blockers, ...(preferenceReason ? { verifiedReasons: [preferenceReason] } : {}) };
   }
 
   async apply(tripId: string, id: string, userId: string, request: ApplyOptimizationRequest): Promise<OptimizationChangeResponse> {
-    const record = await this.store.get(tripId, id, userId);
-    const { candidate, ops, proof, comfortScore, valid, blockers, facts } = await this.recheck(record, userId, request);
+    const { record, preference } = await this.store.forPreview(tripId, id, userId);
+    const { candidate, ops, proof, comfortScore, valid, blockers, facts, preferenceReason } =
+      await this.recheck(record, userId, request, preference);
     if (!valid) throw new ConflictException({ message: blockers[0], valid, blockers, proof });
-    const reasons = ops.length === record.appliedOps.length && isDeepStrictEqual(proof, record.proof)
-      ? record.verifiedReasons : [summary(proof, record.locale)];
+    const same = ops.length === record.appliedOps.length && isDeepStrictEqual(proof, record.proof);
+    const details = same ? record.verifiedReasons.slice(preference ? 1 : 0) : [summary(proof, record.locale)];
+    const reasons = preferenceReason ? [preferenceReason, ...details] : details;
     const sourceRevision = request.expectedRevision;
     const routes = itineraryRoutes(facts.routes ?? [], record.beforeSnapshot, candidate);
     const revision = sourceRevision + 1;
