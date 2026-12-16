@@ -108,7 +108,7 @@ export class OptimizationChanges {
       throw new ConflictException('优化方案未就绪、已使用或版本已过期');
     }
     const ops = selection(record, request);
-    const trip = await this.analysis.loadOwnedTrip(record.tripId, userId);
+    const trip = await this.analysis.loadOwnedTrip(record.tripId, userId, true);
     if (trip.revision !== request.expectedRevision) throw new ConflictException('行程已变化，请重新优化');
     if (preview && !preview.facts && trip.origin !== 'demo') throw new ConflictException('旧方案缺少核验数据，请重新优化');
     // Preview reuses the exact proposal matrix. Only apply refreshes external

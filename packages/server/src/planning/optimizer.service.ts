@@ -210,7 +210,7 @@ export class OptimizerService {
   }
 
   async optimize(tripId: string, userId: string, options: OptimizeOptions = {}) {
-    const trip = await this.analysis.loadOwnedTrip(tripId, userId);
+    const trip = await this.analysis.loadOwnedTrip(tripId, userId, true);
     if (options.expectedRevision !== undefined && trip.revision !== options.expectedRevision) {
       throw new ConflictException('行程已变化，请先重新加载');
     }

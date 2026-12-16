@@ -27,6 +27,7 @@ import { OptimizationStore } from '../src/planning/optimization.store';
 import { OptimizerService } from '../src/planning/optimizer.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { tripNodeOrderBy } from '../src/prisma/mappers';
+import { TripService } from '../src/trip/trip.service';
 
 // Use a fresh cluster, never the developer's DATABASE_URL. Postgres initdb refuses root.
 describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreSQL', () => {
@@ -333,6 +334,38 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     expect(await trip(original.id)).toEqual({ ...original, revision: 3, updatedAt: expect.any(Date) });
     expect((await db.tripChange.findUniqueOrThrow({ where: { id: change.id } })).undoneAt).toBeInstanceOf(Date);
     await post(url + '/undo', {}).expect(409);
+  });
+
+  it('carries earlier backups into the next optimization and undoes only the second move', async () => {
+    const { trip: source } = await clone();
+    const { id, userId } = source;
+    // Leave a single Monday closure, without the demo's competing detour.
+    await db.tripNode.deleteMany({ where: { tripId: id, sortOrder: { gte: 3 } } });
+    const optimize = async (expectedRevision: number): Promise<TripOptimization> =>
+      (await post('trips/' + id + '/optimize', { expectedRevision, locale: 'en' }).expect(201)).body;
+    const first = await optimize(1);
+    const trips = new TripService(db, new AnalysisService(db));
+    const read = async () => (await trips.findOne(id, userId)).trip;
+    await post(path(first) + '/apply', { expectedRevision: 1 }).expect(201);
+    const museum = first.beforeSnapshot.nodes.find(node => node.title.includes('博物馆'))!;
+    expect((await read()).backupNodes).toEqual([museum]);
+
+    // A new closure makes the second run independently worthwhile.
+    const bridge = first.beforeSnapshot.nodes.find(node => node.title === '断桥残雪')!;
+    await db.trip.update({ where: { id }, data: {
+      revision: { increment: 1 },
+      nodes: { update: { where: { id: bridge.id }, data: { metadata: { closedWeekdays: [1] } } } },
+    } });
+    const before = await read();
+    const second = await optimize(3);
+    expect(second.beforeSnapshot.backupNodes).toEqual([museum]);
+    const moved = before.nodes!.find(node => node.id === bridge.id)!;
+    expect(second.afterSnapshot!.backupNodes).toEqual([museum, moved]);
+    const changeIds = second.changes!.map(change => change.id);
+    await post(path(second) + '/apply', { expectedRevision: 3, changeIds }).expect(201);
+    expect((await read()).backupNodes).toEqual([museum, moved]);
+    await post(path(second) + '/undo', { expectedRevision: 4 }).expect(201);
+    expect(await read()).toMatchObject({ revision: 5, nodes: before.nodes, backupNodes: [museum] });
   });
 
   it('never overwrites intervening edits even when undo supplies the latest revision', async () => {

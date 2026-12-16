@@ -7,10 +7,11 @@ import type { OptimizationPreview, OptStreamEvent, TripOptimization } from '@hua
 import { rememberLocale } from '../i18n/locale';
 import { api, ApiError } from '../lib/api';
 import { getRecordedDemo } from '../lib/demo-bundle';
-import { useShell } from '../lib/pwa';
+import { rememberUndo, useShell } from '../lib/pwa';
 import { AppShell } from '../components/AppShell';
 import { renderPage } from '../test/renderPage';
 import { OptimizeProofPage } from './OptimizeProofPage';
+import { TripWorkbenchPage } from './TripWorkbenchPage';
 
 vi.mock('virtual:pwa-register', () => ({ registerSW: vi.fn() }));
 
@@ -46,11 +47,12 @@ function open(result: TripOptimization) {
 beforeEach(async () => {
   rememberLocale('en');
   await i18next.changeLanguage('en');
-  useShell.setState({ online: true, undo: undefined });
+  sessionStorage.clear();
+  useShell.setState({ online: true, undo: undefined, lastUndo: new Map(), timelineRequest: undefined });
   vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
   vi.spyOn(api, 'listTrips').mockResolvedValue([]);
 });
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('previews each selection and applies final change IDs in proposal order, then undoes with the returned revision', async () => {
   const result = proposal();
@@ -80,11 +82,14 @@ it('previews each selection and applies final change IDs in proposal order, then
   await screen.findByText('Trip detail');
   expect(apply).toHaveBeenCalledWith('t', 'o', { expectedRevision: 1, changeIds: ['c:7', 'c:9'], locale: 'en' });
   const expires = useShell.getState().undo!.expires;
-  expect(expires - Date.now()).toBeGreaterThan(9000);
-  expect(expires - Date.now()).toBeLessThanOrEqual(10000);
+  expect(expires - Date.now()).toBeGreaterThan(29_000);
+  expect(expires - Date.now()).toBeLessThanOrEqual(30_000);
+  expect(useShell.getState().undo?.backupCount).toBe(1);
+  expect(screen.getByRole('link', { name: 'View backup' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
   await screen.findByText('Original trip restored');
   expect(undo).toHaveBeenCalledWith('t', 'o', { expectedRevision: 2 });
+  expect(useShell.getState().lastUndo.has('t')).toBe(false);
   expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
 });
 
@@ -191,16 +196,126 @@ it('keeps an old proposal without per-stop change IDs read-only', async () => {
   expect(screen.queryByRole('button', { name: 'Accept and update trip' })).toBeNull();
 });
 
-it('expires the undo option after ten seconds without replaying a write', async () => {
+it('shows only selected backup moves, reviews the first checked item and prioritizes blockers', async () => {
+  const result = proposal();
+  const [lake, , museum] = result.beforeSnapshot.nodes;
+  lake.title = 'Lake walk';
+  museum.title = 'Zhejiang Provincial Museum';
+  result.changes![2] = { id: 'c:9', type: 'to_backup', nodeId: lake.id, description: 'Set aside the lake walk' };
+  const preview = vi.spyOn(api, 'preview').mockResolvedValue({ proof: result.proof!, valid: true, blockers: [] });
+  open(result);
+  const [first, other, last] = await screen.findAllByRole('checkbox');
+  const warning = () => document.querySelector('.decision-status .backup-warning');
+  expect(warning()?.querySelector('strong')?.textContent).toBe('Moving to Backup · Zhejiang Provincial Museum (+1)');
+  fireEvent.click(first);
+  expect(warning()?.querySelector('strong')?.textContent).toBe('Moving to Backup · Lake walk');
+  expect(document.querySelector('.proof-grid')?.getAttribute('data-pane')).toBe('after');
+  fireEvent.click(screen.getByRole('button', { name: 'Review changes' }));
+  expect(document.querySelector('.proof-grid')?.getAttribute('data-pane')).toBe('changes');
+  expect(document.activeElement).toBe(last);
+  fireEvent.click(last);
+  expect(warning()).toBeNull();
+  fireEvent.click(first);
+  expect(warning()?.querySelector('strong')?.textContent).toBe('Moving to Backup · Zhejiang Provincial Museum');
+  await waitFor(() => expect(acceptButton().disabled).toBe(false));
+  preview.mockResolvedValue({ proof: result.proof!, valid: false, blockers: ['Venue closed'] });
+  fireEvent.click(other);
+  await screen.findByText('Venue closed');
+  expect(warning()).toBeNull();
+});
+
+const entry = { tripId: 't', optId: 'o', revision: 2, backupCount: 1 };
+
+it('counts down silently and expires the toast after 30 seconds without replaying a write', async () => {
   vi.useFakeTimers();
   const undo = vi.spyOn(api, 'undo');
-  useShell.setState({ undo: { tripId: 't', optId: 'o', revision: 2, expires: Date.now() + 10000 } });
+  rememberUndo(entry);
   renderPage(<AppShell />);
-  await act(() => vi.advanceTimersByTimeAsync(9999));
-  expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'Undo' });
+  expect(button.textContent).toContain('(30s)');
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(screen.getByText('(28s)').getAttribute('aria-hidden')).toBe('true');
+  expect(button.closest('[role=status]')).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('1 stop saved in Backup');
+  await act(() => vi.advanceTimersByTimeAsync(27_999));
+  expect(screen.getByRole('button', { name: 'Undo' }).textContent).toContain('(1s)');
   await act(() => vi.advanceTimersByTimeAsync(1));
   expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
   expect(undo).not.toHaveBeenCalled();
+  expect(useShell.getState().lastUndo.get('t')).toEqual(entry);
+});
+
+async function openBackups() {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const { trip, optimization } = getRecordedDemo('hangzhou-2d-messy', 'en');
+  const original = { ...trip, id: 't', revision: 3 };
+  const after = optimization.afterSnapshot!;
+  const updated = { ...original, nodes: after.nodes, backupNodes: after.backupNodes, revision: 2 };
+  const read = vi.spyOn(api, 'getTrip').mockResolvedValue({ trip: updated } as Awaited<ReturnType<typeof api.getTrip>>);
+  vi.spyOn(api, 'insights').mockRejectedValue(new ApiError(0));
+  renderPage(<Routes><Route element={<AppShell />}>
+    <Route path="/trips/:id" element={<TripWorkbenchPage />} />
+  </Route></Routes>, '/trips/t', '/*');
+  const tab = await screen.findByRole('button', { name: 'Backup (1)' });
+  expect(tab.getAttribute('aria-pressed')).toBe('false');
+  expect(tab.getAttribute('data-has-items')).toBe('true');
+  fireEvent.click(tab);
+  const button = await screen.findByTestId('backup-undo');
+  expect(button.textContent).toBe('Undo last optimization');
+  return { button, read, original, updated };
+}
+
+it.each(['memory', 'reload'])('keeps the undo after toast expiry (%s) and returns to day one', async mode => {
+  vi.useFakeTimers();
+  rememberUndo(entry);
+  const toast = renderPage(<AppShell />);
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  toast.unmount();
+  vi.useRealTimers();
+  if (mode === 'reload') useShell.setState({ lastUndo: new Map() });
+  const { button, read, original } = await openBackups();
+  expect(screen.getByText('The last optimization moved 1 stop to Backup.')).toBeTruthy();
+  read.mockResolvedValue({ trip: original } as Awaited<ReturnType<typeof api.getTrip>>);
+  const undo = vi.spyOn(api, 'undo').mockResolvedValue({
+    optimization: { ...proposal(), status: 'undone' }, revision: 3, changeId: 'a',
+  });
+  fireEvent.click(button);
+  await screen.findByRole('button', { name: 'Backup (0)' });
+  expect(screen.getAllByTestId('day-tab')[0].getAttribute('aria-pressed')).toBe('true');
+  expect(undo).toHaveBeenCalledWith('t', 'o', { expectedRevision: 2 });
+  expect(screen.queryByTestId('backup-undo')).toBeNull();
+  expect(sessionStorage.getItem('calmroute.undo.t')).toBeNull();
+});
+
+it('clears the backup action on an intervening edit without affecting another trip', async () => {
+  rememberUndo({ ...entry, tripId: 'other' });
+  rememberUndo(entry);
+  const { read, updated } = await openBackups();
+  const undo = vi.spyOn(api, 'undo');
+  const edit = vi.spyOn(api, 'patchNode').mockResolvedValue({} as Awaited<ReturnType<typeof api.patchNode>>);
+  read.mockResolvedValue({ trip: { ...updated, revision: 3 } } as Awaited<ReturnType<typeof api.getTrip>>);
+  fireEvent.click(screen.getAllByTestId('day-tab')[0]);
+  fireEvent.click(screen.getAllByTestId('lock-toggle')[0]);
+  await waitFor(() => expect(useShell.getState().lastUndo.has('t')).toBe(false));
+  expect(edit).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'Backup (1)' }));
+  expect(screen.queryByTestId('backup-undo')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  expect(undo).not.toHaveBeenCalled();
+  expect(useShell.getState().lastUndo.has('other')).toBe(true);
+});
+
+it('discards a conflicting undo without retrying with a later revision', async () => {
+  rememberUndo(entry);
+  const { button } = await openBackups();
+  const undo = vi.spyOn(api, 'undo').mockRejectedValue(new ApiError(409));
+  fireEvent.click(button);
+  await screen.findByRole('alert');
+  expect(undo).toHaveBeenCalledOnce();
+  expect(undo).toHaveBeenCalledWith('t', 'o', { expectedRevision: 2 });
+  expect(screen.queryByTestId('backup-undo')).toBeNull();
+  expect(sessionStorage.getItem('calmroute.undo.t')).toBeNull();
 });
 
 it.each(['no_significant_change', 'empty'])('does not offer synthetic changes for %s', async mode => {

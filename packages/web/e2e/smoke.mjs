@@ -76,6 +76,10 @@ async function exercise(browser, width, height, locale) {
     const [inner, scroll] = await page.evaluate(() => [innerWidth, document.documentElement.scrollWidth]);
     assert.equal(inner, width, label);
     assert.ok(scroll <= inner, label + ' overflow: ' + scroll + ' > ' + inner);
+    if (locale === 'en' && page.url().startsWith(origin + '/trips/sample')) {
+      assert.doesNotMatch(await find('main').innerText(), /\p{Script=Han}/u, label);
+      assert.doesNotMatch((await find('.undo-toast').allTextContents()).join(''), /\p{Script=Han}/u);
+    }
     assert.deepEqual(errors, []);
     if (capture && locale === 'zh-CN') {
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -178,6 +182,11 @@ async function exercise(browser, width, height, locale) {
     assert.equal(await find('.metrics s').first().textContent(), String(api.proof.scoreBefore));
     await metrics(api.proof);
     const apply = find('.decision .action');
+    const warning = find('.decision-status .backup-warning');
+    const backupIndex = api.changes.findIndex(change => change.type === 'to_backup');
+    assert.ok(backupIndex >= 0);
+    await contains(warning, { 'zh-CN': '浙江省博物馆', 'zh-TW': '浙江省博物館', en: 'Zhejiang Provincial Museum' }[locale]);
+    assert.ok(await warning.evaluate(el => el.offsetHeight <= 60 && el.scrollWidth <= el.clientWidth));
     if (!mobile) {
       assert.ok(await apply.isEnabled());
       assert.ok(await apply.evaluate(button => {
@@ -186,7 +195,11 @@ async function exercise(browser, width, height, locale) {
           && button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
       }), 'The desktop apply button must be fully visible and clickable without scrolling');
     }
-    await check('proof', !mobile);
+    await check('proof', true);
+    await warning.locator('button').click();
+    await visible('.proof-grid[data-pane=changes] .change-list');
+    assert.equal(await find('.change-list input:focus').inputValue(), api.changes[backupIndex].id);
+    assert.ok(await find('.change-list input:focus').isChecked());
     if (mobile) {
       await find('.pane-switch button').first().click();
       await visible('.before time');
@@ -212,6 +225,8 @@ async function exercise(browser, width, height, locale) {
     const closing = boxes.nth(api.changes.findIndex(item => item.nodeId === 'sample-5'));
     await closing.uncheck();
     await visible('.proof-blockers li');
+    assert.equal(await warning.count(), 0);
+    await check('blocked selection');
     assert.equal(api.preview.valid, false);
     assert.notEqual(api.preview.proof.scoreAfter, api.proof.scoreAfter);
     await metrics(api.preview.proof);
@@ -226,6 +241,7 @@ async function exercise(browser, width, height, locale) {
     await visible('.decision .action:enabled');
     assert.equal(api.calls.filter(path => path === 'POST /trips/sample/optimize/opt/preview').length, 3);
     assert.equal(api.preview.valid, true);
+    await warning.waitFor();
     await metrics(api.preview.proof);
     await check('partial');
     await apply.click();
@@ -237,9 +253,23 @@ async function exercise(browser, width, height, locale) {
     const toast = await find('.undo-toast').boundingBox();
     const adjust = await by(mobile ? 'adjust-open' : 'adjust-propose').boundingBox();
     assert.ok(toast.y + toast.height < adjust.y, 'Undo must not cover the adjustment action');
+    if (mobile) {
+      const heading = await find('.wb-head').boundingBox();
+      assert.ok(toast.y + toast.height < heading.y, 'Undo must clear the trip title and sharing controls');
+    }
+    await check('undo toast');
+    assert.match(await find('.undo-toast .action').innerText(), /\(\d+s\)/);
+    await find('.wb-days [data-has-items=true][aria-pressed=false]').waitFor();
+    await find('.undo-toast a').click();
+    await by('backup-undo').waitFor();
+    await node(api.changes[backupIndex].nodeId).waitFor();
+    await check('backup', true);
     await find('.undo-toast .action').click();
     await contains(node('sample-0'), '09:00');
     await find('.undo-toast .action').waitFor({ state: 'detached' });
+    assert.equal(await by('backup-undo').count(), 0);
+    assert.equal(await by('day-tab').first().getAttribute('aria-pressed'), 'true');
+    assert.equal(api.calls.filter(path => path === 'POST /trips/sample/optimize/opt/undo').length, 1);
     await by('day-tab').nth(1).click();
     await node('sample-8').locator('[data-testid=lock-toggle][aria-pressed=true]').waitFor();
     assert.equal(await node('sample-8').getAttribute('data-fixed'), 'true');

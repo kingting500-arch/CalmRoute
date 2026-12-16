@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref } from 'react';
 import type { OptimizationChange, OptimizeOp, RouteFact, TripNode, TripSnapshot } from '@huaixu/shared';
 import { Armchair, Clock3, LockKeyhole, TriangleAlert } from 'lucide-react';
 import { useLocale } from '../i18n';
@@ -6,7 +6,7 @@ import { isFixed } from '../lib/offline';
 import { RouteOverlaySvg } from './RouteOverlaySvg';
 
 type Side = 'before' | 'after';
-type Pane = Side | 'changes';
+export type Pane = Side | 'changes';
 type Row = { before?: TripNode; after?: TripNode };
 
 function ordered(nodes: TripNode[]) {
@@ -107,21 +107,23 @@ function ComparisonTimelines({ before, after, active, highlight }: {
 }
 
 interface Changes {
+  firstBackup: { id?: string; ref: Ref<HTMLInputElement> };
   changes: OptimizationChange[];
   selected: string[];
   toggle?: (id: string) => void;
   busy: boolean;
 }
 
-function ChangeList({ changes, selected, busy, toggle, highlight }: Changes & { highlight: (id?: string) => void }) {
+function ChangeList({ changes, selected, busy, toggle, highlight, firstBackup }: Changes & { highlight: (id?: string) => void }) {
   const { t } = useLocale();
   return <ol className="change-list">
     {changes.map(({ id, type, nodeId, description }) => {
       const label = type === 'reorder' ? 'op_move' : type === 'insert_rest' ? 'restSlot' : 'op_' + type;
-      const content = <span><b>{t(label)}</b> {description}</span>;
+      const content = <span><b data-op={type}>{t(label)}</b> {description}</span>;
       return <li key={id} onMouseEnter={() => highlight(nodeId)} onMouseLeave={() => highlight()}>
         {toggle ? <label>
           <input type="checkbox" value={id} checked={selected.includes(id)} disabled={busy}
+            ref={id === firstBackup.id ? firstBackup.ref : undefined}
             onFocus={() => highlight(nodeId)} onBlur={() => highlight()} onChange={() => toggle(id)} />
           {content}
         </label> : content}
@@ -160,17 +162,17 @@ function RecordedChanges({ before, after, ops, highlight }: {
       const id = op.type === 'insert' ? op.node.id : op.type !== 'set_pace' ? op.nodeId : undefined;
       const title = op.type === 'insert' ? op.node.title : id && place(id);
       return <li key={index} onMouseEnter={() => highlight(id)} onMouseLeave={() => highlight()}>
-        <span><b>{t(sameWindow(op) ? 'keepSlot' : 'op_' + op.type)}</b> {title}<small>{describe(op)}</small></span>
+        <span><b data-op={op.type}>{t(sameWindow(op) ? 'keepSlot' : 'op_' + op.type)}</b> {title}<small>{describe(op)}</small></span>
       </li>;
     })}
   </ol>;
 }
 
-export function ProofComparison({ before, after, ops, routes, ...selection }: Changes & {
+export function ProofComparison({ before, after, ops, routes, pane, setPane, ...selection }: Changes & {
+  pane: Pane; setPane: (pane: Pane) => void;
   before: TripSnapshot; after: TripSnapshot; ops: OptimizeOp[]; routes?: RouteFact[];
 }) {
   const { t } = useLocale();
-  const [pane, setPane] = useState<Pane>('after');
   const [active, highlight] = useState<string>();
   return <div className="proof-grid" data-pane={pane}>
     <div role="group" aria-label={t('proof')} className="segments pane-switch">

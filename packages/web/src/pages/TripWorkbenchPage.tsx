@@ -4,8 +4,10 @@ import { Link, useNavigate, useParams } from 'react-router';
 import { dayKey, isLocked, isStop, type CreateNodeDto, type OptimizeRequest, type Trip, type TripNode } from '@huaixu/shared';
 import { AlertTriangle, Check, CircleGauge, Clock3, Compass, Copy, Share2, Sparkles, X } from 'lucide-react';
 import { useLocale } from '../i18n';
+import { demoStops } from '../i18n/showcase';
 import { api, ApiError } from '../lib/api';
-import { completeDiagnosis, useShell } from '../lib/pwa';
+import { completeDiagnosis, forgetUndo, restoreUndo, useShell } from '../lib/pwa';
+import { useUndoOptimization } from '../lib/optimization-change';
 import { hasCoordinates } from '../lib/navigation';
 import { loadTrip, recording, type Reading } from '../lib/travel';
 import { diagnose } from '../lib/workbench';
@@ -116,7 +118,7 @@ function OptimizeLauncher({ trip, recorded, disabled, mobile, conflict }: {
   </> : form;
 }
 
-function Workbench({ reading }: { reading: Reading<Trip> }) {
+function Workbench({ reading, refreshing }: { reading: Reading<Trip>; refreshing: boolean }) {
   const { t, locale } = useLocale();
   const { value: trip, recorded, savedAt } = reading;
   const { id, revision } = trip;
@@ -130,9 +132,31 @@ function Workbench({ reading }: { reading: Reading<Trip> }) {
   const [hover, setHover] = useState<string>();
   const [message, setMessage] = useState<string>();
   const container = useRef<HTMLDivElement>(null);
+  const stored = useShell(s => s.lastUndo.get(id));
+  const request = useShell(s => s.timelineRequest);
+  const undo = useUndoOptimization(id, 'backup');
+  useEffect(() => { restoreUndo(id); }, [id]);
+  useEffect(() => {
+    // On return from Apply, React Query can still be showing the pre-apply trip.
+    if (!refreshing && !readOnly && stored && stored.revision !== revision) forgetUndo(stored);
+  }, [refreshing, readOnly, stored, revision]);
+  useEffect(() => {
+    if (request?.tripId !== id) return;
+    setDay(request.day === 'backup' ? 'backup' : undefined);
+    setTab('timeline');
+    setSelected(undefined);
+    setHover(undefined);
+    useShell.setState({ timelineRequest: undefined });
+    requestAnimationFrame(() => {
+      container.current?.querySelector('.wb-days [aria-pressed=true]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  }, [request, id]);
   const key = ['insights', id, revision];
   const insight = useQuery({ queryKey: key, queryFn: () => api.insights(id), enabled: !readOnly, retry: false });
-  const report = useMemo(() => diagnose(trip, insight.data), [trip, insight.data]);
+  const report = useMemo(() => diagnose(trip.origin === 'demo' && locale !== 'zh-CN' ? {
+    ...trip, nodes: demoStops(trip.nodes ?? [], locale),
+    backupNodes: trip.backupNodes && demoStops(trip.backupNodes, locale),
+  } : trip, insight.data), [trip, insight.data, locale]);
   const attempts = useRef(0);
   const { refetch, isFetching, dataUpdatedAt } = insight;
   useEffect(() => { attempts.current = 0; }, [id, revision]);
@@ -200,7 +224,8 @@ function Workbench({ reading }: { reading: Reading<Trip> }) {
     },
     onError: failure,
   });
-  const disabled = readOnly || update.isPending;
+  const disabled = readOnly || update.isPending || undo.busy;
+  const last = !readOnly && stored?.tripId === id && stored.revision === revision ? stored : undefined;
   function reveal(nodeId: string) {
     requestAnimationFrame(() => {
       const ticket = container.current?.querySelector('[data-node-id="' + CSS.escape(nodeId) + '"]');
@@ -243,11 +268,15 @@ function Workbench({ reading }: { reading: Reading<Trip> }) {
             onClick={() => { setDay(value); setSelected(undefined); setHover(undefined); }}>
             {t('wbDay', { n: i + 1 })} · {time.format(Date.parse(value))}
           </button>)}
-          <button aria-pressed={date === 'backup'} onClick={() => { setDay('backup'); setTab('timeline'); setSelected(undefined); }}>
+          <button data-has-items={!!snapshot.backupNodes?.length} aria-pressed={date === 'backup'}
+            onClick={() => { setDay('backup'); setTab('timeline'); setSelected(undefined); setHover(undefined); }}>
             {t('wbBackup')} ({snapshot.backupNodes?.length ?? 0})
           </button>
         </div>
         <DailyTimeline key={date} report={report} date={date} active={active} disabled={disabled}
+          lastOptimization={last && { count: last.backupCount, undo: () => undo.mutate(last, {
+            onError: error => setMessage(error instanceof ApiError && error.status === 409 ? 'wbStale' : 'unavailable'),
+          }) }}
           select={setSelected} hover={setHover} busy={update.isPending} clear={() => setMessage(undefined)}
           error={update.isError ? message : undefined} save={(value, done) => update.mutate(value, { onSuccess: done })} />
         {!mobile && adjust}
@@ -276,5 +305,5 @@ export function TripWorkbenchPage() {
   const query = useQuery({ queryKey: ['trip', id, locale], queryFn: () => loadTrip(id, locale), refetchOnReconnect: 'always' });
   if (query.error) return <Missing kind={query.error instanceof ApiError && query.error.status === 404 ? 'notFound' : 'unavailable'} />;
   if (!query.data) return <p role="status">{t('loading')}</p>;
-  return <Workbench key={id} reading={query.data} />;
+  return <Workbench key={id} reading={query.data} refreshing={query.isFetching} />;
 }

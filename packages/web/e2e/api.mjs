@@ -93,7 +93,11 @@ export function createApi(locale, errors) {
     const candidate = applyOptimizeOps(beforeSnapshot, ops, facts);
     const check = verifyScheduleCandidate(beforeSnapshot, candidate, facts);
     const blockers = check.hardViolations.map(({ category, nodeIds, message }) => {
-      const names = nodeIds.map(id => beforeSnapshot.nodes.find(node => node.id === id).title);
+      const names = nodeIds.map(id => {
+        if (id === 'sample-5' && locale === 'en') return 'Xixi National Wetland Park';
+        if (id === 'sample-5' && locale === 'zh-TW') return '西溪國家濕地公園';
+        return beforeSnapshot.nodes.find(node => node.id === id).title;
+      });
       const closed = { 'zh-CN': '超出开放时间', 'zh-TW': '超出開放時間', en: 'Outside opening hours' };
       return names.join(' → ') + ' · ' + (category === 'attraction_closed' ? closed[locale] : message);
     });
@@ -175,6 +179,7 @@ export function createApi(locale, errors) {
       return { optimization: proposal, changeId: 'opt-change', revision: ++trip.revision };
     }
     if (key === 'POST /trips/sample/optimize/opt/undo') {
+      assert.deepEqual(body, { expectedRevision: trip.revision });
       trip.nodes = structuredClone(beforeSnapshot.nodes);
       trip.backupNodes = beforeSnapshot.backupNodes;
       trip.nodes[0].notes = 'PRIVATE_NOTE';

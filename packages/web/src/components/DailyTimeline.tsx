@@ -45,7 +45,8 @@ function InsertStop({ slot, report, close, submit, busy, error }: {
   </WorkbenchDialog>;
 }
 
-export function DailyTimeline({ report, date, active, disabled, select, hover, save, busy, error, clear }: {
+export function DailyTimeline({ report, date, active, disabled, select, hover, save, busy, error, clear, lastOptimization }: {
+  lastOptimization?: { count: number; undo: () => void };
   report: Diagnosis; date: string; active?: string; disabled: boolean; select: (id: string) => void;
   hover: (id?: string) => void; save: (node: TripNode | CreateNodeDto, done?: () => void) => void;
   busy: boolean; error?: string; clear: () => void;
@@ -63,6 +64,11 @@ export function DailyTimeline({ report, date, active, disabled, select, hover, s
     </button>;
   }
   return <div className="wb-scroll wb-timeline" data-testid="timeline">
+    {backup && lastOptimization && <div className="wb-backup-undo">
+      <p>{t(lastOptimization.count === 1 ? 'wbLastMove' : 'wbLastMoves', { n: lastOptimization.count })}</p>
+      <button className="action" type="button" data-testid="backup-undo" disabled={disabled}
+        onClick={lastOptimization.undo}>{t('wbUndoLast')}</button>
+    </div>}
     {!nodes.length && <div className="wb-empty"><p>{t(backup ? 'wbNoBackup' : 'wbEmpty')}</p>{!backup && insert()}</div>}
     <ol>{nodes.map((node, i) => {
       const next = nodes[i + 1];

@@ -1,4 +1,4 @@
-import type { SupportedLocale } from '@huaixu/shared';
+import type { SupportedLocale, TripNode } from '@huaixu/shared';
 
 const cities = {
   hangzhou: ['杭州', '杭州', 'Hangzhou'],
@@ -35,6 +35,16 @@ const demoPlaces: Record<string, readonly [traditional: string, english: string]
 export function demoPlace(name: string, locale: SupportedLocale) {
   if (locale === 'zh-CN') return name;
   return demoPlaces[name]?.[locale === 'zh-TW' ? 0 : 1] ?? name;
+}
+
+export function demoStops(nodes: TripNode[], locale: SupportedLocale) {
+  return nodes.map(node => ({ ...node, title: demoPlace(node.title, locale) }));
+}
+
+// Demo descriptions embed original map labels. Replace longer names before city names.
+const names = Object.keys(demoPlaces).sort((a, b) => b.length - a.length);
+export function demoDescription(text: string, locale: SupportedLocale) {
+  return names.reduce((line, name) => line.replaceAll(name, demoPlace(name, locale)), text);
 }
 
 export const showcaseMessages = {
@@ -88,6 +98,12 @@ export const showcaseMessages = {
   keepSlot: ['保留时段', '保留時段', 'Keep time'],
   op_insert: ['新增', '新增', 'Add'],
   op_to_backup: ['移至备选', '移至備選', 'Move to backup'],
+  movingToBackup: ['将移至备选', '將移至備選', 'Moving to Backup'],
+  backupReassurance: ['会保存在备选清单，接受后可撤销。', '會保存在備選清單，接受後可復原。', 'Saved in Backup. Undo after accepting.'],
+  reviewChanges: ['查看变更', '查看變動', 'Review changes'],
+  backupSavedOne: ['1 个地点已存入备选', '1 個地點已存入備選', '1 stop saved in Backup'],
+  backupSaved: ['{{n}} 个地点已存入备选', '{{n}} 個地點已存入備選', '{{n}} stops saved in Backup'],
+  viewBackup: ['查看备选', '查看備選', 'View backup'],
   op_replace: ['替换', '替換', 'Replace'],
   op_set_pace: ['调整节奏', '調整步調', 'Change pace'],
   pace_relaxed: ['舒缓', '舒緩', 'Relaxed'],

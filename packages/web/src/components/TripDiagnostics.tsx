@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AlertTriangle, ArrowRight, ChevronDown, CircleAlert, Info, Radar, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useLocale } from '../i18n';
+import { demoPlace } from '../i18n/showcase';
 import { gap, type Diagnosis, type Issue } from '../lib/workbench';
 import { COMFORT_WEIGHTS, transferBuffer } from '@huaixu/shared';
 
@@ -35,7 +36,7 @@ const sources = { rules: 'wbRules', map: 'wbMap', weather: 'QWeather', ai: 'AI' 
 function Risk({ item, report, select, fix, disabled }: {
   item: Issue; report: Diagnosis; select: (id: string) => void; fix: (id: string) => void; disabled: boolean;
 }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const { severity, category, nodeIds, source } = item;
   const Icon = severity === 'blocking' ? CircleAlert : severity === 'warning' ? AlertTriangle : Info;
   const nodes = nodeIds.flatMap(id => report.snapshot.nodes.find(n => n.id === id) ?? []);
@@ -53,7 +54,7 @@ function Risk({ item, report, select, fix, disabled }: {
     </div>
     <p>{item.date && item.date.slice(5).replace('-', '/') + ' · '}
       {nodes.slice(0, 3).map(n => n.title).join(' → ')}{nodes.length > 3 && '…'}
-      {!a && report.snapshot.destination}
+      {!a && (report.demo ? demoPlace(report.snapshot.destination ?? '', locale) : report.snapshot.destination)}
       {category === 'time_overlap' && interval < 0 && ' · ' + t('wbOverlap', { n: -interval })}
       {timeRisk && b && <> · {t('wbGap', { n: interval })}
         {leg?.minutes != null && ' · ' + t('wbLeg', { n: leg.minutes })}

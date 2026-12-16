@@ -13,7 +13,7 @@ import { jsonObject, serializeNode, tripNodeOrderBy } from '../prisma/mappers';
 
 export const INSIGHT_ENGINE_VERSION = '2.0.0';
 
-export type TripWithNodes = Trip & { nodes: TripNode[] };
+export type TripWithNodes = Trip & { nodes: TripNode[]; backupNodes?: TripSnapshot['backupNodes'] };
 
 @Injectable()
 export class AnalysisService {
@@ -26,14 +26,31 @@ export class AnalysisService {
     return insight.analysis;
   }
 
-  async loadOwnedTrip(tripId: string, userId: string): Promise<TripWithNodes> {
-    const trip = await this.prisma.trip.findUnique({
+  async loadOwnedTrip(tripId: string, userId: string, includeBackups = false): Promise<TripWithNodes> {
+    const row = await this.prisma.trip.findUnique({
       where: { id: tripId },
-      include: { nodes: { orderBy: tripNodeOrderBy() } },
+      include: {
+        nodes: { orderBy: tripNodeOrderBy() },
+        optimizations: includeBackups && {
+          where: { userId, status: 'applied' }, orderBy: [{ acceptedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 1, select: { afterSnapshot: true },
+        },
+      },
     });
-    if (!trip) throw new NotFoundException('Trip not found');
-    if (trip.userId !== userId) throw new ForbiddenException();
-    return trip;
+    if (!row) throw new NotFoundException('Trip not found');
+    if (row.userId !== userId) throw new ForbiddenException();
+    // Each applied snapshot owns the complete list. Undo exposes the previous
+    // applied snapshot again, so never merge across the optimization history.
+    const { optimizations, ...trip } = row;
+    const latest = optimizations?.[0]?.afterSnapshot as unknown as TripSnapshot | undefined;
+    if (!latest?.backupNodes?.length) return trip;
+    const seen = new Set(trip.nodes.map(node => node.id));
+    const backupNodes = latest.backupNodes.filter(({ id }) => {
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    return backupNodes.length ? { ...trip, backupNodes } : trip;
   }
 
   toSnapshot(trip: TripWithNodes): TripSnapshot {
@@ -46,6 +63,7 @@ export class AnalysisService {
       timeZone: trip.timeZone,
       metadata: jsonObject(trip.metadata),
       nodes: trip.nodes.map(node => serializeNode(node)),
+      ...(trip.backupNodes?.length ? { backupNodes: trip.backupNodes } : {}),
     };
   }
 
