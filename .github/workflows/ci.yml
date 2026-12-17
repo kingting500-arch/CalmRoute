@@ -57,6 +57,12 @@ jobs:
         run: pnpm lint
       - name: Typecheck
         run: pnpm typecheck
+      - name: Ensure PostgreSQL server binaries for isolated integration tests
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
       - name: Test
         run: pnpm test
       - name: Build all workspaces

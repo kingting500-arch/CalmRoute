@@ -66,7 +66,16 @@ describe('public share and authenticated forks', () => {
       controllers: [ShareController],
       providers: [
         ShareService, JwtStrategy,
-        { provide: ConfigService, useValue: new ConfigService({ JWT_SECRET: secret }) },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) => (key === 'JWT_SECRET' ? secret : undefined),
+            getOrThrow: (key: string) => {
+              if (key === 'JWT_SECRET') return secret;
+              throw new Error(`Missing test config: ${key}`);
+            },
+          },
+        },
         { provide: PrismaService, useValue: db },
         { provide: AnalysisService, useValue: new AnalysisService(db as never) },
       ],

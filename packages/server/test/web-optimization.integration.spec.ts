@@ -1,20 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import { ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { Test } from '@nestjs/testing';
 import { CalmProofSchema, DemoCloneResponse, OptStreamEvent, TripOptimization } from '@huaixu/shared';
-import EmbeddedPostgres from 'embedded-postgres';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { resolvePostgresBinaries } from '../eval/database';
 import { AnalysisService } from '../src/analysis/analysis.service';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthService } from '../src/auth/auth.service';
@@ -57,21 +56,23 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     const port = (socket.address() as { port: number }).port;
     await new Promise<void>(resolve => socket.close(() => resolve()));
     directory = await mkdtemp(join(await realpath(tmpdir()), 'calmroute-web-db-'));
+    const dataDir = join(directory, 'data');
+    const passwordFile = join(directory, 'init-password');
     const password = randomBytes(20).toString('hex');
-    const cluster = new EmbeddedPostgres({
-      databaseDir: directory, port, password, initdbFlags: ['--encoding=UTF8', '--locale=C'],
-      onLog: () => {},
+    const binaries = resolvePostgresBinaries();
+    control = binaries.pg_ctl;
+    const pgEnv: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', LC_MESSAGES: 'C' };
+    await writeFile(passwordFile, password + '\n', { mode: 0o600, flag: 'wx' });
+    execFileSync(binaries.initdb, ['-D', dataDir, '-U', 'postgres', '--auth=scram-sha-256',
+      '--pwfile=' + passwordFile, '--encoding=UTF8', '--locale=C'], {
+      windowsHide: true, env: pgEnv, stdio: 'ignore', timeout: 30_000,
     });
-    await cluster.initialise();
+    await unlink(passwordFile);
     // Keep the child handle and shut down with pg_ctl. The library's Windows
     // stop() relies on taskkill, which can hang under a restricted test runner.
     const require = createRequire(import.meta.url);
-    const platform = process.platform === 'win32' ? 'windows' : process.platform;
-    const native = createRequire(require.resolve('embedded-postgres')).resolve('@embedded-postgres/' + platform + '-' + process.arch);
-    const binaries = await import(pathToFileURL(native).href);
-    control = binaries.pg_ctl;
-    server = spawn(binaries.postgres, ['-D', directory, '-h', '127.0.0.1', '-p', String(port)], {
-      windowsHide: true, env: { ...process.env, LC_MESSAGES: 'C' }, stdio: ['ignore', 'ignore', 'pipe'],
+    server = spawn(binaries.postgres, ['-D', dataDir, '-h', '127.0.0.1', '-p', String(port), '-c', 'unix_socket_directories='], {
+      windowsHide: true, env: pgEnv, stdio: ['ignore', 'ignore', 'pipe'],
     });
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
@@ -95,7 +96,16 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
       controllers: [AuthController, DemoController, OptimizeController, OptimizationHistoryController],
       providers: [
         AuthService, JwtStrategy,
-        { provide: ConfigService, useValue: new ConfigService({ JWT_SECRET: secret }) },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (key: string) => (key === 'JWT_SECRET' ? secret : undefined),
+            getOrThrow: (key: string) => {
+              if (key === 'JWT_SECRET') return secret;
+              throw new Error(`Missing test config: ${key}`);
+            },
+          },
+        },
         { provide: PrismaService, useValue: db },
         { provide: DemoService, useValue: new DemoService(db, analysis, optimizer, store) },
         { provide: OptimizerService, useValue: optimizer },
@@ -118,7 +128,7 @@ describe.skipIf(process.getuid?.() === 0)('web optimization on migrated PostgreS
     if (server?.pid && server.exitCode === null) {
       const exited = once(server, 'exit');
       try {
-        execFileSync(control, ['-D', directory, '-m', 'fast', '-w', 'stop'], { windowsHide: true, timeout: 6000 });
+        execFileSync(control, ['-D', join(directory, 'data'), '-m', 'fast', '-w', 'stop'], { windowsHide: true, timeout: 6000 });
       } catch {
         server.kill();
       }

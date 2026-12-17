@@ -1,12 +1,65 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PrismaService } from '../src/prisma/prisma.service';
+
+export interface PostgresBinaries {
+  initdb: string;
+  postgres: string;
+  pg_ctl: string;
+}
+
+function canExecute(bin: string): boolean {
+  try {
+    execFileSync(bin, ['--version'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolvePostgresBinaries(): PostgresBinaries {
+  const candidates: PostgresBinaries[] = [];
+  if (process.env.PG_BIN_DIR) {
+    const dir = process.env.PG_BIN_DIR;
+    candidates.push({ initdb: join(dir, 'initdb'), postgres: join(dir, 'postgres'), pg_ctl: join(dir, 'pg_ctl') });
+  }
+  try {
+    const platform = process.platform === 'win32' ? 'windows' : process.platform;
+    const native = createRequire(require.resolve('embedded-postgres'));
+    const mod = native('@embedded-postgres/' + platform + '-' + process.arch);
+    if (mod?.initdb && mod?.postgres && mod?.pg_ctl) {
+      candidates.push({ initdb: mod.initdb, postgres: mod.postgres, pg_ctl: mod.pg_ctl });
+    }
+  } catch {
+    // Fall through to system PostgreSQL binaries.
+  }
+  if (process.platform !== 'win32') {
+    const base = '/usr/lib/postgresql';
+    if (existsSync(base)) {
+      const versions = readdirSync(base).sort((a, b) => Number(b) - Number(a));
+      for (const version of versions) {
+        const dir = join(base, version, 'bin');
+        if (existsSync(join(dir, 'postgres'))) {
+          candidates.push({ initdb: join(dir, 'initdb'), postgres: join(dir, 'postgres'), pg_ctl: join(dir, 'pg_ctl') });
+        }
+      }
+    }
+    candidates.push({ initdb: 'initdb', postgres: 'postgres', pg_ctl: 'pg_ctl' });
+  }
+  for (const bin of candidates) {
+    if (canExecute(bin.postgres) && canExecute(bin.initdb) && canExecute(bin.pg_ctl)) {
+      return bin;
+    }
+  }
+  throw new Error('No runnable PostgreSQL binaries found (embedded-postgres or system PostgreSQL)');
+}
 
 async function loopbackPort() {
   const socket = createServer().listen(0, '127.0.0.1');
@@ -18,9 +71,7 @@ async function loopbackPort() {
 
 /** Fresh, migrated database for this run only. Never inherit a database URL or provider credentials. */
 export async function withEvalDatabase<T>(work: (db: PrismaService) => Promise<T>): Promise<T> {
-  const platform = process.platform === 'win32' ? 'windows' : process.platform;
-  const native = createRequire(require.resolve('embedded-postgres'));
-  const { initdb, postgres, pg_ctl } = native('@embedded-postgres/' + platform + '-' + process.arch);
+  const { initdb, postgres, pg_ctl } = resolvePostgresBinaries();
   const env: NodeJS.ProcessEnv = { LC_ALL: 'C', LC_MESSAGES: 'C' };
   for (const name of ['PATH', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LOCALAPPDATA']) {
     if (process.env[name]) env[name] = process.env[name];
@@ -41,7 +92,7 @@ export async function withEvalDatabase<T>(work: (db: PrismaService) => Promise<T
       '--pwfile=' + passwordFile, '--encoding=UTF8', '--locale=C'], options);
     await unlink(passwordFile);
     // Keep the process handle: embedded-postgres.stop() uses taskkill on Windows.
-    server = spawn(postgres, ['-D', data, '-h', '127.0.0.1', '-p', String(port)], {
+    server = spawn(postgres, ['-D', data, '-h', '127.0.0.1', '-p', String(port), '-c', 'unix_socket_directories='], {
       env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     });
     const child = server;
